@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { createBackendClient } = require('../src/backendClient');
 const { processJob, progressText, spokenText, uploadChapter } = require('../src/pipeline');
 const { readJob } = require('../src/retryQueue');
 
@@ -191,6 +192,35 @@ test('TC-87/TC-26: vi phạm, không trích được chữ, cấu hình đọc s
     assert.ok(!b.progress.some((p) => p.startsWith('RETRYING')), name);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('FEAT-037 TC-37: báo chương kèm giọng lúc bắt đầu job, kể cả lượt đọc tiếp sau khi đổi giọng và lượt gửi lại', async () => {
+  const { dir, pdfPath, config } = tmpJob();
+  const b = fakeBackend({ chapterDoneFails: 1 });
+  const voices = [];
+  const { chapterDone } = b.api;
+  b.api.chapterDone = async (...a) => { voices.push([a[3].index, a[4]]); return chapterDone(...a); };
+  const deps = { runScan: async () => null, extractText: async () => ({ text: THREE, title: 'Sách', author: null }),
+    synthesizeBatch: fakeTts((callNo) => (callNo === 1 ? 1 : -1)).fn };
+  const snap = { speed: 1, pauseMs: 400, voice: 'Thiện Minh', model: '', bitrate: '96k' };
+  await run({ taskId: 't37', pdfPath, fileName: 'a.pdf' }, { config, backend: b.api, deps, tts: snap });
+  await run({ taskId: 't37', resume: true }, { config, backend: b.api, deps, tts: { ...snap, voice: 'Giọng khác' } });
+
+  assert.strictEqual(b.completed, 1);
+  assert.deepStrictEqual(voices, [1, 2, 3, 1].map((n) => [n, 'Thiện Minh']));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('FEAT-037 TC-36: chapter-done gửi voice; job cũ không có cấu hình giọng → voice null', async () => {
+  const bodies = [];
+  const fetchImpl = async (url, init) => { bodies.push(JSON.parse(init.body)); return { status: 204 }; };
+  const client = createBackendClient({ backendUrl: 'http://localhost', workerToken: 't' }, { fetchImpl, log: () => {} });
+  const chapter = { index: 1, title: 'C1', sizeBytes: 3, durationSec: 10 };
+  assert.strictEqual(await client.chapterDone('t1', 'Sách', null, chapter, 'Thiện Minh'), true);
+  await client.chapterDone('t1', 'Sách', null, chapter, undefined);
+  assert.deepStrictEqual(bodies, ['Thiện Minh', null].map((voice) => ({
+    taskId: 't1', bookTitle: 'Sách', author: null, voice, chapter,
+  })));
 });
 
 test('TC-94/TC-27: đẩy chương theo yêu cầu: không có file → missing; R2 lỗi → LOCAL; xong → uploaded, MP3 giữ', async () => {

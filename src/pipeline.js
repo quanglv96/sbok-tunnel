@@ -390,7 +390,7 @@ async function runTts(state, ctx) {
     const d = state.done[ch.index];
     const t0 = Date.now();
     const p = backend.chapterDone(taskId, state.bookTitle, state.author,
-      { index: ch.index, title: ch.title, sizeBytes: d.sizeBytes, durationSec: d.durationSec })
+      { index: ch.index, title: ch.title, sizeBytes: d.sizeBytes, durationSec: d.durationSec }, state.tts?.voice)
       .then((ok) => {
         log(`Task ${taskId}: [báo chương ${ch.index}] xong (${Date.now() - t0} ms, ${ok ? 'nhận' : 'không nhận'})`);
         if (!ok) log(`Task ${taskId}: backend không nhận chương ${ch.index}, sẽ gửi lại trước khi chốt`);

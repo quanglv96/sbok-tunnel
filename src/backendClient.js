@@ -74,9 +74,9 @@ function createBackendClient({ backendUrl, workerToken }, { fetchImpl = fetch, l
 
   return {
     progress: (taskId, stage, detail) => post('progress', { taskId, stage, detail }),
-    /** BR-18: một chương xong (MP3 ở máy này); true nếu backend đã ghi nhận (2xx). */
-    chapterDone: async (taskId, bookTitle, author, chapter) =>
-      ok(await post('chapter-done', { taskId, bookTitle, author, chapter })),
+    /** BR-18: một chương xong (MP3 ở máy này), kèm giọng đọc (FEAT-037 BR-17); true nếu backend đã ghi nhận (2xx). */
+    chapterDone: async (taskId, bookTitle, author, chapter, voice = null) =>
+      ok(await post('chapter-done', { taskId, bookTitle, author, voice, chapter })),
     /** Mọi chương đã báo qua chapter-done. */
     complete: (taskId) => post('complete', { taskId }),
     /** BR-19: đẩy chương lên R2 xong / lỗi (`missing`: không còn MP3). */
