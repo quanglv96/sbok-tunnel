@@ -101,7 +101,9 @@ class InferSafeTest(unittest.TestCase):
         self.assertIsNone(err)
         audio = [x for p in pieces for x in p]
         self.assertNotIn(0, audio)  # không chèn khoảng lặng giữa các nửa
-        self.assertEqual("".join(chr(x) for x in audio).split(), TEXT_150.split())  # đúng thứ tự, không mất chữ
+        # split_half bỏ khoảng trắng ở chỗ cắt nên nối các nửa bằng dấu cách
+        spoken = " ".join("".join(chr(x) for x in p) for p in pieces)
+        self.assertEqual(spoken.split(), TEXT_150.split())  # đúng thứ tự, không mất chữ
         self.assertIn("[tts] thiếu bộ nhớ ở đoạn 150 ký tự, chia đôi", log)
 
     def test_tc72_other_error_reraised_once(self):

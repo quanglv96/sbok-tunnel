@@ -1,0 +1,19 @@
+# Đóng gói bộ cài Windows (FEAT-041). Không đặt productName: đổi tên app sẽ đổi thư mục userData, mất cấu hình đã lưu.
+appId: me.xvibe.sbok-worker
+artifactName: sbok-worker-setup-${version}.${ext}
+# Python ngoài phải đọc được python/*.py nên không nén vào app.asar
+asar: false
+files:
+  - main.js
+  - preload.js
+  - src/**/*
+  - renderer/**/*
+  - python/**/*
+  - package.json
+  - '!**/.env*'
+  - '!**/__pycache__'
+  - '!**/__pycache__/**'
+win:
+  target: nsis
+publish:
+  provider: github

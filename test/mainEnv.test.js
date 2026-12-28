@@ -3,6 +3,7 @@
 // FEAT-041: chạy main.js thật với Electron và các module nặng giả.
 const test = require('node:test');
 const assert = require('node:assert');
+const { EventEmitter } = require('events');
 const fs = require('fs');
 const Module = require('module');
 const os = require('os');
@@ -14,7 +15,7 @@ const MAIN = require.resolve('../main.js');
 const realLoad = Module._load;
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sbok-main-'));
 
-async function startMain({ argv = ['.'], settings = {}, busy = false, onInstall = () => {} } = {}) {
+async function startMain({ argv = ['.'], settings = {}, busy = false, packaged = false, onInstall = () => {} } = {}) {
   const userData = tmp();
   const appPath = tmp();
   const file = path.join(userData, 'settings.json');
@@ -26,7 +27,7 @@ async function startMain({ argv = ['.'], settings = {}, busy = false, onInstall 
   class BrowserWindow {
     constructor(opts) { seen.win = this; this.opts = opts; this.min = false; this.webContents = { send() {} }; }
     loadFile() {}
-    on() {}
+    on(name, fn) { seen[name] = fn; }
     show() { order.push('show'); }
     minimize() { this.min = true; }
     isMinimized() { return this.min; }
@@ -34,7 +35,7 @@ async function startMain({ argv = ['.'], settings = {}, busy = false, onInstall 
   }
   const electron = {
     app: {
-      isPackaged: false, getAppPath: () => appPath, getPath: () => userData, getVersion: () => '0', setAppUserModelId() {},
+      isPackaged: packaged, getAppPath: () => appPath, getPath: () => userData, getVersion: () => '0', setAppUserModelId() {},
       requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(), on: (n, fn) => { events[n] = fn; }, quit() {},
       relaunch: (o) => order.push(['relaunch', o.args]), exit: () => order.push('exit'),
       getLoginItemSettings: (o) => { seen.getOpts = o; return seen.login; },
@@ -51,8 +52,15 @@ async function startMain({ argv = ['.'], settings = {}, busy = false, onInstall 
     dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [appPath] }) },
     safeStorage: { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() },
   };
+  const autoUpdater = Object.assign(new EventEmitter(), {
+    checkForUpdates: async () => { order.push('check'); },
+    downloadUpdate: async () => { order.push('download'); },
+    quitAndInstall: () => order.push('quitAndInstall'),
+  });
+  seen.autoUpdater = autoUpdater;
   const stubs = {
     electron,
+    'electron-updater': { autoUpdater },
     './src/config': {
       loadEnvFile: (dirs) => { seen.envDirs = dirs; return null; },
       loadConfig: (env, dir) => { seen.config = realConfig.loadConfig(env, dir); return seen.config; },
@@ -71,6 +79,8 @@ async function startMain({ argv = ['.'], settings = {}, busy = false, onInstall 
   process.argv = ['electron.exe', ...argv];
   Module._load = (request, parent, isMain) => (parent && parent.filename === MAIN && stubs[request])
     || realLoad(request, parent, isMain);
+  const realSetInterval = global.setInterval; // hẹn 6 giờ thật sẽ làm bộ test không thoát
+  global.setInterval = (fn, ms) => { seen.interval = { fn, ms }; };
   try {
     delete require.cache[MAIN];
     require(MAIN);
@@ -79,6 +89,7 @@ async function startMain({ argv = ['.'], settings = {}, busy = false, onInstall 
     }
   } finally {
     Module._load = realLoad;
+    global.setInterval = realSetInterval;
   }
   assert.strictEqual(handlers['sbok:snapshot']().setup, 'ok');
   return { handlers, events, order, seen, file, appPath, done: () => { process.argv = realArgv; } };
@@ -157,6 +168,40 @@ test('TC-20: bật, tắt, bật lại tự mở; bị tắt trong Task Manager 
   m.seen.login = { openAtLogin: true, executableWillLaunchAtLogin: false };
   assert.deepStrictEqual(get(), { enabled: true, blocked: true });
   m.done();
+});
+
+test('TC-37: kiểm tra bản mới khi mở app và mỗi 6 giờ; cài thì dừng tunnel và cho đóng cửa sổ', async () => {
+  const m = await startMain({ settings: saved, packaged: true });
+  const update = () => m.handlers['sbok:snapshot']().update;
+  assert.deepStrictEqual(m.order, ['check', 'tunnel start']);
+  assert.strictEqual(m.seen.interval.ms, 6 * 60 * 60 * 1000);
+  m.seen.interval.fn();
+  m.handlers['update:check']();
+  m.seen.autoUpdater.emit('update-available', { version: '1.0.1' });
+  assert.deepStrictEqual(update(), { current: '0', status: 'available', version: '1.0.1' });
+  m.handlers['update:download']();
+  m.seen.autoUpdater.emit('update-downloaded', { version: '1.0.1' });
+  let kept = 0;
+  const close = () => m.seen.close({ preventDefault: () => { kept += 1; } });
+  m.seen.win.hide = () => {};
+  close();
+  assert.deepStrictEqual(m.handlers['update:install'](), { ok: true });
+  close();
+  assert.strictEqual(kept, 1, 'sau khi bấm cài thì cửa sổ được đóng thật');
+  assert.deepStrictEqual(m.order, ['check', 'tunnel start', 'check', 'check', 'download', 'tunnel stop', 'quitAndInstall']);
+  m.done();
+});
+
+test('TC-38, TC-40: có job thì không cài, tunnel vẫn chạy; chạy từ mã nguồn không hỏi GitHub', async () => {
+  const m = await startMain({ settings: saved, packaged: true, busy: true });
+  m.seen.autoUpdater.emit('update-downloaded', { version: '1.0.1' });
+  assert.strictEqual(m.handlers['update:install']().error, 'Đang có job, cài khi job xong');
+  assert.deepStrictEqual(m.order, ['check', 'tunnel start']);
+  m.done();
+  const dev = await startMain();
+  assert.deepStrictEqual(dev.handlers['sbok:snapshot']().update, { current: '0', status: 'source' });
+  assert.deepStrictEqual(dev.order, []);
+  dev.done();
 });
 
 test('TC-21: cấu hình lưu trong lúc cài môi trường không bị ghi đè', async () => {

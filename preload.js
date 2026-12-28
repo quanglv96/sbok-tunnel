@@ -25,6 +25,11 @@ contextBridge.exposeInMainWorld('sbok', {
     get: () => ipcRenderer.invoke('autostart:get'),
     set: (on) => ipcRenderer.invoke('autostart:set', on),
   },
+  update: {
+    check: () => ipcRenderer.invoke('update:check'),
+    download: () => ipcRenderer.invoke('update:download'),
+    install: () => ipcRenderer.invoke('update:install'),
+  },
   onState: (cb) => ipcRenderer.on('sbok:state', (_e, s) => cb(s)),
   onLog: (cb) => ipcRenderer.on('sbok:log', (_e, line) => cb(line)),
 });

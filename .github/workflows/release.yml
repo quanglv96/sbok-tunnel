@@ -18,6 +18,12 @@ jobs:
         with:
           node-version: 20
 
+      - name: Check tag matches app version
+        shell: bash
+        run: |
+          VERSION="v$(node -p "require('./package.json').version")"
+          [ "$GITHUB_REF_NAME" = "$VERSION" ] || { echo "::error::Tag $GITHUB_REF_NAME khác phiên bản app $VERSION"; exit 1; }
+
       - name: Install dependencies
         run: npm ci
 
@@ -29,17 +35,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build & Publish
-        run: npx electron-builder --win --publish always
+        run: npx --yes electron-builder@26.15.3 --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # Bản chỉ-code cho máy đã cài: updater tải file này thay vì cả bộ cài (khi dependencies không đổi)
-      # Có cả subswap/ (cùng bộ lọc như extraResources): code hot-update tìm subswap cạnh src/ (xem ensureSubEnv)
-      - name: Upload code-only update
+      - name: Publish release
         shell: bash
-        run: |
-          tar -czf code.tgz package.json src subswap/*.py subswap/config.yaml subswap/requirements.txt
-          gh release upload "$GITHUB_REF_NAME" code.tgz --clobber
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

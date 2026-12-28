@@ -1,6 +1,7 @@
 'use strict';
 
 const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, dialog, safeStorage } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const { loadConfig, loadEnvFile } = require('./src/config');
 const { startupCheck } = require('./src/startupCheck');
@@ -17,6 +18,7 @@ const { preview, prefetchModel } = require('./src/tts/ttsRunner');
 const { runtimeEnv } = require('./src/runtimeSetup');
 const { createEnvController, resolveEnv } = require('./src/envSettings');
 const { loginItemOptions } = require('./src/autostart');
+const { createUpdater } = require('./src/updater');
 
 // Chạy dev: `.env` ở thư mục chạy lệnh, hoặc thư mục app khi Windows tự mở; bản đóng gói: `.env` cạnh file .exe
 const envFile = loadEnvFile([process.cwd(), app.getAppPath(), path.dirname(process.execPath)]);
@@ -46,8 +48,8 @@ function log(line) {
 
 function pushState() {
   if (win) {
-    const { checks, ready, setup, dataDir, tunnel, progress, busy } = state;
-    win.webContents.send('sbok:state', { checks, ready, setup, dataDir, tunnel, progress, busy });
+    const { checks, ready, setup, dataDir, tunnel, progress, busy, update } = state;
+    win.webContents.send('sbok:state', { checks, ready, setup, dataDir, tunnel, progress, busy, update });
   }
 }
 
@@ -65,6 +67,20 @@ const ttsController = createTtsController({
   log,
 });
 const envController = createEnvController({ settingsFile, safeStorage, log });
+const updater = createUpdater({
+  autoUpdater,
+  packaged: app.isPackaged,
+  isBusy: () => Boolean(jobServer && jobServer.isBusy()),
+  beforeInstall: () => {
+    if (tunnel) tunnel.stop();
+    quitting = true; // không thì cửa sổ chỉ ẩn xuống tray, bộ cài không chạy được
+  },
+  onState: (u) => {
+    state.update = { current: app.getVersion(), ...u };
+    pushState();
+  },
+  log,
+});
 
 async function chooseDataDir() {
   const r = await dialog.showOpenDialog(win, {
@@ -261,6 +277,11 @@ if (!app.requestSingleInstanceLock()) {
       return { enabled: s.openAtLogin, blocked: s.openAtLogin && !s.executableWillLaunchAtLogin };
     });
     ipcMain.handle('autostart:set', (_e, on) => app.setLoginItemSettings({ ...loginItem, openAtLogin: on === true }));
+    ipcMain.handle('update:check', () => updater.check());
+    ipcMain.handle('update:download', () => updater.download());
+    ipcMain.handle('update:install', () => updater.install());
+    updater.check();
+    setInterval(updater.check, 6 * 3600_000); // BR-11: mỗi 6 giờ
     boot().catch((err) => log(`Khởi động lỗi: ${err.message}`));
   });
   app.on('second-instance', () => {

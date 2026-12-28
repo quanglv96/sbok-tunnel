@@ -128,6 +128,14 @@
     <label><input id="autostart" type="checkbox" /> Tự mở SBOK Worker khi đăng nhập Windows (thu nhỏ ở taskbar)</label>
     <div class="warn" id="autostartWarn" hidden>Đang bị tắt trong Task Manager (Startup apps): bật lại ở đó, hoặc bỏ tích rồi tích lại ô này.</div>
   </div>
+  <div class="card">
+    <h3>Phiên bản</h3>
+    <div id="updateCurrent"></div>
+    <div class="row" style="margin-top: 8px">
+      <span id="updateMsg" class="muted"></span>
+      <button id="updateBtn" hidden></button>
+    </div>
+  </div>
   </section>
 
   <script>
@@ -155,6 +163,7 @@
       // #208: nghe thử nạp model riêng -> chỉ khi môi trường sẵn sàng và không có job
       el('ttsPreview').disabled = !s.ready || Boolean(s.busy);
       renderProgress(s.progress);
+      renderUpdate(s.update, s.busy);
       el('checks').replaceChildren(...s.checks.map((c) => {
         const tr = document.createElement('tr');
         for (const [text, cls] of [[c.ok ? '✔' : '✘', c.ok ? 'ok' : 'bad'], [c.name], [c.detail]]) {
@@ -181,6 +190,26 @@
         if (p.received > 0) text += ` – ${mb(p.received)}`;
       }
       el('progressLabel').textContent = text;
+    }
+    // FEAT-041 (BR-11): câu hiện, chữ trên nút, việc của nút theo trạng thái cập nhật
+    function renderUpdate(u, busy) {
+      const [text, button, action] = {
+        checking: ['Đang kiểm tra bản mới…'],
+        latest: ['Đang dùng bản mới nhất', 'Kiểm tra cập nhật', 'check'],
+        available: [`Có bản mới ${u.version}`, 'Tải bản mới', 'download'],
+        downloading: [`Đang tải ${u.percent}%`],
+        downloaded: [busy ? 'Đang có job, cài khi job xong' : `Đã tải bản ${u.version}`, 'Cài và khởi động lại', 'install'],
+        error: [`Không cập nhật được: ${u.error}`, 'Kiểm tra cập nhật', 'check'],
+        source: ['Chạy từ mã nguồn, cập nhật bằng git pull'],
+      }[u.status];
+      el('updateCurrent').textContent = `Đang dùng: ${u.current}`;
+      el('updateMsg').textContent = text;
+      el('updateBtn').hidden = !button;
+      el('updateBtn').textContent = button || '';
+      el('updateBtn').onclick = async () => {
+        const r = await window.sbok.update[action]();
+        if (r && r.error) el('updateMsg').textContent = r.error;
+      };
     }
     function append(line) {
       const pre = el('log');

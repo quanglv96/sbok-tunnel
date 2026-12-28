@@ -64,6 +64,8 @@ thành `.env` rồi điền giá trị. Ứng dụng tự đọc `.env` ở thư
 
 - Thứ tự: giá trị lưu trên app → biến môi trường/`.env` → mặc định. Đã lưu trên app thì sửa 13 biến đó trong `.env`
   không còn tác dụng.
+- Bản cài: `.env` cạnh `.exe` không được giữ khi cập nhật. Bấm "Lưu" trên app ở cả hai tab cấu hình (kết nối và giọng
+  đọc) trước khi cập nhật.
 - Lưu ở `{userData}/settings.json` mục `env`, `envSecret`. Token và khoá mã hoá theo tài khoản Windows; chép file sang
   máy hoặc tài khoản khác thì phải nhập lại.
 - Có hiệu lực sau khi khởi động lại app: nút "Lưu và khởi động lại" (bị từ chối khi đang có job).
@@ -71,6 +73,26 @@ thành `.env` rồi điền giá trị. Ứng dụng tự đọc `.env` ở thư
   `SBOK_ADMIN_API_KEY` trùng `OOM_API_KEY` của admin-service.
 - "Khởi động cùng Windows" (mặc định tắt): app tự mở, thu nhỏ ở taskbar. Chạy từ mã nguồn mà chuyển thư mục repo thì
   tích lại ô này.
+
+## Phát hành và cập nhật
+Chạy trên máy có quyền đẩy lên GitHub, khi mọi thay đổi đã commit. Test đỏ hoặc còn file sửa dở thì lệnh dừng.
+
+| lệnh | tác dụng |
+|---|---|
+| `npm run release:patch` | 1.0.0 → 1.0.1, commit, tạo tag, đẩy lên GitHub |
+| `npm run release:minor` | 1.0.0 → 1.1.0, còn lại như trên |
+| `npm run release:major` | 1.0.0 → 2.0.0, còn lại như trên |
+| `npm run release:publish` | chỉ đẩy commit và tag đang có (khi lần đẩy trước bị từ chối) |
+
+- Bản đầu 1.0.0: `git tag -a v1.0.0 -m "release v1.0.0"` rồi `npm run release:publish`.
+- GitHub Actions build bộ cài khi có tag `v*`; tag phải khớp `version` trong `package.json`. Tải
+  `sbok-worker-setup-<phiên bản>.exe` ở trang Releases của repo. Bộ cài chưa ký số, Windows có thể cảnh báo.
+- App đã cài tự kiểm tra bản mới khi mở và mỗi 6 giờ. Tải và cài ở thẻ "Phiên bản", tab "Kết nối & khởi động". Repo
+  phải công khai thì app mới tải được.
+- Cập nhật giữ cấu hình đã lưu trên app và thư mục data, không giữ `.env` cạnh `.exe`: bấm "Lưu" ở cả hai tab cấu hình
+  trước khi cập nhật.
+- Chuyển từ chạy mã nguồn sang bản cài: tích lại "Khởi động cùng Windows". Chạy từ mã nguồn thì cập nhật bằng
+  `git pull` rồi `npm install`.
 
 ## Chạy local không Cloudflare
 Dùng để build và test cả luồng trên một máy, sbok-service và sbok-tunnel gọi nhau qua `localhost:port` (BR-11a).
