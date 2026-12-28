@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, dialog } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, dialog, safeStorage } = require('electron');
 const path = require('path');
 const { loadConfig, loadEnvFile } = require('./src/config');
 const { startupCheck } = require('./src/startupCheck');
@@ -15,9 +15,13 @@ const { createRetryQueue } = require('./src/retryQueue');
 const { createTtsController, resolveTts } = require('./src/ttsSettings');
 const { preview, prefetchModel } = require('./src/tts/ttsRunner');
 const { runtimeEnv } = require('./src/runtimeSetup');
+const { createEnvController, resolveEnv } = require('./src/envSettings');
+const { loginItemOptions } = require('./src/autostart');
 
-// Chạy dev: `.env` ở thư mục chạy lệnh; bản đóng gói: `.env` cạnh file .exe
-const envFile = loadEnvFile([process.cwd(), path.dirname(process.execPath)]);
+// Chạy dev: `.env` ở thư mục chạy lệnh, hoặc thư mục app khi Windows tự mở; bản đóng gói: `.env` cạnh file .exe
+const envFile = loadEnvFile([process.cwd(), app.getAppPath(), path.dirname(process.execPath)]);
+// FEAT-041: tên mục tự mở trong Windows lấy theo App ID; mặc định trùng với app Electron khác
+app.setAppUserModelId('me.xvibe.sbok-worker');
 let config = null;
 // setup: checking | installing | ok | error (BR-15: đang kiểm/cài thì vàng, không nhận job)
 // progress: null | { step, steps, label, received, total } – thanh tiến độ tải/cài thư viện (#119)
@@ -27,6 +31,7 @@ const state = {
 };
 let preparing = null;
 let jobServer = null;
+let tunnel = null;
 let win = null;
 let tray = null;
 let quitting = false;
@@ -59,6 +64,7 @@ const ttsController = createTtsController({
   store: { readSettings, writeSettings },
   log,
 });
+const envController = createEnvController({ settingsFile, safeStorage, log });
 
 async function chooseDataDir() {
   const r = await dialog.showOpenDialog(win, {
@@ -89,7 +95,7 @@ function prepare() {
     config.pythonPath = rt.pythonPath || path.join(rtDir, 'python', 'python.exe');
     config.ffmpegPath = rt.ffmpegPath || path.join(rtDir, 'ffmpeg', 'bin', 'ffmpeg.exe');
     writeSettings(file, {
-      ...settings,
+      ...readSettings(file), // đọc lại: người dùng có thể đã lưu cấu hình trong lúc cài
       dataDir: state.dataDir,
       pythonPath: rt.pythonPath || undefined,
       ffmpegPath: rt.ffmpegPath || undefined,
@@ -116,12 +122,15 @@ function prepare() {
 }
 
 function createWindow() {
+  const minimized = process.argv.includes('--minimized'); // Windows tự mở app (BR-8)
   win = new BrowserWindow({
     width: 900,
     height: 640,
+    show: !minimized,
     title: 'SBOK Worker',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  if (minimized) win.minimize();
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // Chạy 24/7: đóng cửa sổ chỉ ẩn xuống tray
   win.on('close', (e) => {
@@ -139,7 +148,8 @@ async function boot() {
   state.dataDir = settings.dataDir || (await chooseDataDir()) || path.join(app.getPath('userData'), 'data');
   if (settings.dataDir !== state.dataDir) writeSettings(file, { ...settings, dataDir: state.dataDir });
   log(`Thư mục data: ${state.dataDir}`);
-  config = loadConfig(process.env, path.join(state.dataDir, 'work'));
+  // FEAT-041: không ghi vào process.env để bí mật lưu trên app không lọt sang tiến trình con
+  config = loadConfig({ ...process.env, ...resolveEnv(settings, process.env, safeStorage, log) }, path.join(state.dataDir, 'work'));
   process.env.HF_HOME = path.join(state.dataDir, 'runtime', 'hf');
 
   for (const line of backendBootLines(config)) log(line);
@@ -178,26 +188,33 @@ async function boot() {
   retry.load();
 
   if (config.tunnelToken) {
-    createTunnelManager(config, {
+    tunnel = createTunnelManager(config, {
       log,
       onState: (s) => {
         state.tunnel = s;
         pushState();
       },
-    }).start();
+    });
+    tunnel.start();
   } else {
     log(`Chế độ local (không có CLOUDFLARE_TUNNEL_TOKEN): đặt SBOK_WORKER_URL=http://localhost:${config.port} ở sbok-service`);
   }
   await prepare();
 }
 
+/** Dừng cloudflared trước (không thì nó giữ cổng metrics và token cũ), rồi mở lại app ở cửa sổ bình thường. */
+function relaunchApp() {
+  if (tunnel) tunnel.stop();
+  quitting = true;
+  app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--minimized') });
+  app.exit(0);
+}
+
 async function changeDataDir() {
   const dir = await chooseDataDir();
   if (!dir || dir === state.dataDir) return false;
   writeSettings(settingsFile(), { ...readSettings(settingsFile()), dataDir: dir, pythonPath: undefined, ffmpegPath: undefined });
-  quitting = true;
-  app.relaunch();
-  app.exit(0);
+  relaunchApp();
   return true;
 }
 
@@ -229,8 +246,27 @@ if (!app.requestSingleInstanceLock()) {
       }
       return checked;
     });
+    // FEAT-041: cấu hình kết nối, khởi động lại, tự mở cùng Windows
+    ipcMain.handle('env:get', () => envController.get());
+    ipcMain.handle('env:save', (_e, input) => envController.save(input));
+    ipcMain.handle('app:restart', () => {
+      if (jobServer && jobServer.isBusy()) return { ok: false, error: 'Đang có job, khởi động lại khi job xong' };
+      relaunchApp();
+      return { ok: true };
+    });
+    const loginItem = loginItemOptions({ packaged: app.isPackaged, execPath: process.execPath, appPath: app.getAppPath() });
+    ipcMain.handle('autostart:get', () => {
+      const s = app.getLoginItemSettings(loginItem);
+      // Còn đăng ký nhưng Windows sẽ không chạy = bị tắt trong Task Manager
+      return { enabled: s.openAtLogin, blocked: s.openAtLogin && !s.executableWillLaunchAtLogin };
+    });
+    ipcMain.handle('autostart:set', (_e, on) => app.setLoginItemSettings({ ...loginItem, openAtLogin: on === true }));
     boot().catch((err) => log(`Khởi động lỗi: ${err.message}`));
   });
-  app.on('second-instance', () => win && win.show());
+  app.on('second-instance', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore(); // app tự mở đang thu nhỏ: show() không bung cửa sổ
+    win.show();
+  });
   app.on('window-all-closed', (e) => e.preventDefault());
 }

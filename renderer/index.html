@@ -21,7 +21,8 @@
     .tabs { display: flex; gap: 4px; margin-bottom: 12px; } .tab.active { background: #2563eb; }
     /* LOGIC-01: ô Log giãn theo chiều cao cửa sổ (bỏ 260px cố định) */
     #tab-activity:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-    #tab-config:not([hidden]) { flex: 1; min-height: 0; overflow: auto; }
+    #tab-config:not([hidden]), #tab-connect:not([hidden]) { flex: 1; min-height: 0; overflow: auto; }
+    input[type=checkbox] { width: auto; vertical-align: middle; } #envForm .field > input { width: 320px; }
     .log-card { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-bottom: 0; }
     pre { background: #020617; padding: 8px; flex: 1; min-height: 120px; overflow: auto; font-size: 12px; margin: 0; }
   </style>
@@ -33,6 +34,7 @@
   <div class="tabs">
     <button class="tab active" data-tab="tab-activity">Hoạt động</button>
     <button class="tab" data-tab="tab-config">Cấu hình &amp; môi trường</button>
+    <button class="tab" data-tab="tab-connect">Kết nối &amp; khởi động</button>
   </div>
 
   <section id="tab-activity">
@@ -110,6 +112,22 @@
     </div>
   </div>
 
+  </section>
+
+  <!-- FEAT-041: form dựng từ ENV_FIELDS do main trả -->
+  <section id="tab-connect" hidden>
+  <p class="muted">Có hiệu lực sau khi khởi động lại app. Đã lưu trên app thì sửa các giá trị này trong .env không còn tác dụng.</p>
+  <div id="envForm"></div>
+  <div class="row" style="margin-bottom: 12px">
+    <button id="envSave">Lưu</button>
+    <button id="envRestart">Lưu và khởi động lại</button>
+    <span id="envMsg" class="muted"></span>
+  </div>
+  <div class="card">
+    <h3>Khởi động cùng Windows</h3>
+    <label><input id="autostart" type="checkbox" /> Tự mở SBOK Worker khi đăng nhập Windows (thu nhỏ ở taskbar)</label>
+    <div class="warn" id="autostartWarn" hidden>Đang bị tắt trong Task Manager (Startup apps): bật lại ở đó, hoặc bỏ tích rồi tích lại ô này.</div>
+  </div>
   </section>
 
   <script>
@@ -245,6 +263,70 @@
       el('splitMsg').textContent = r.ok ? 'Đã lưu, áp dụng từ job kế tiếp' : 'Chưa lưu: kiểm tra các ô báo đỏ';
       el('splitMsg').className = r.ok ? 'ok' : 'bad';
     });
+
+    // ---- Kết nối & khởi động (FEAT-041) ----
+    let envFields = [];
+    async function loadEnv() {
+      envFields = await window.sbok.env.get();
+      const add = (parent, tag, props) => {
+        const node = Object.assign(document.createElement(tag), props);
+        parent.appendChild(node);
+        return node;
+      };
+      const cards = {};
+      el('envForm').replaceChildren();
+      for (const f of envFields) {
+        if (!cards[f.group]) {
+          const card = add(el('envForm'), 'div', { className: 'card' });
+          add(card, 'h3', { textContent: f.group });
+          cards[f.group] = add(card, 'div', { className: 'row' });
+          cards[f.group].style.alignItems = 'flex-start';
+        }
+        const box = add(cards[f.group], 'div', { className: 'field' });
+        const state = f.secret ? (f.has ? ' – Đã có' : ' – Chưa có') : '';
+        add(box, 'label', { htmlFor: f.name, textContent: f.label + (f.required ? ' *' : '') + state });
+        const input = add(box, 'input', { id: f.name, type: f.secret ? 'password' : 'text', value: f.value,
+          placeholder: f.secret && f.has ? 'Để trống = giữ giá trị cũ' : f.default });
+        if (f.secret && f.has) {
+          const clear = add(box, 'label', { className: 'muted' });
+          const tick = add(clear, 'input', { id: 'clear-' + f.name, type: 'checkbox' });
+          add(clear, 'span', { textContent: ' Xoá' });
+          tick.addEventListener('change', () => { input.disabled = tick.checked; });
+        }
+        if (f.note) add(box, 'div', { className: 'muted', textContent: f.note });
+        add(box, 'div', { id: 'err-' + f.name, className: 'err' });
+      }
+    }
+    async function saveEnv() {
+      const r = await window.sbok.env.save({
+        values: Object.fromEntries(envFields.map((f) => [f.name, el(f.name).value])),
+        clear: envFields.filter((f) => f.secret && f.has && el('clear-' + f.name).checked).map((f) => f.name),
+      });
+      if (r.ok) await loadEnv();
+      else for (const f of envFields) el('err-' + f.name).textContent = (r.errors || {})[f.name] || '';
+      el('envMsg').textContent = r.ok ? 'Đã lưu, khởi động lại để áp dụng' : r.error || 'Chưa lưu: kiểm tra các ô báo đỏ';
+      el('envMsg').className = r.ok ? 'ok' : 'bad';
+      return r.ok;
+    }
+    el('envSave').addEventListener('click', saveEnv);
+    el('envRestart').addEventListener('click', async () => {
+      if (!(await saveEnv())) return;
+      const r = await window.sbok.restart();
+      if (r.ok) return;
+      el('envMsg').textContent = `Đã lưu, chưa áp dụng. ${r.error}`;
+      el('envMsg').className = 'warn';
+    });
+    async function loadAutostart() {
+      const s = await window.sbok.autostart.get();
+      el('autostart').checked = s.enabled;
+      el('autostartWarn').hidden = !s.blocked;
+    }
+    el('autostart').addEventListener('change', async () => {
+      await window.sbok.autostart.set(el('autostart').checked);
+      await loadAutostart(); // hiện trạng thái thật của Windows, không phải ô vừa bấm
+    });
+    loadEnv();
+    loadAutostart();
 
     window.sbok.snapshot().then((s) => { render(s); s.logs.forEach(append); });
     loadSplit();

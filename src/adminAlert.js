@@ -21,8 +21,10 @@ async function notifyChapterSplitFailed(config, payload, { log = console.log, fe
     host: cut(payload.host, 200),
     occurredAt: payload.occurredAt,
   };
+  // Kong đổi /api/admin thành /api của admin-service; gọi thẳng (local, Docker) thì path là /api
+  const api = config.adminAlertUrl.endsWith('/api/admin') ? config.adminAlertUrl : `${config.adminAlertUrl}/api`;
   try {
-    const res = await fetchFn(`${config.adminAlertUrl}/api/alerts/chapter-split`, {
+    const res = await fetchFn(`${api}/alerts/chapter-split`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'X-API-Key': config.adminApiKey },
       body: JSON.stringify(body),

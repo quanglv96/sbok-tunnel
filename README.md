@@ -58,8 +58,19 @@ trên CPU. Model tải sẵn lúc cài vào `{dataDir}/runtime/hf` (file thật,
 Giá trị sai thì job lỗi, có thông báo.
 
 ## Cấu hình
-Chép `.env.example` thành `.env` rồi điền giá trị. Ứng dụng tự đọc `.env` ở thư mục chạy lệnh
-(`npm start`) hoặc cạnh file `.exe` (bản đóng gói). Biến đã đặt cho tiến trình được ưu tiên hơn `.env`.
+Nhập trên app ở tab "Kết nối & khởi động" (cổng, token worker, tunnel, R2, cảnh báo admin), hoặc chép `.env.example`
+thành `.env` rồi điền giá trị. Ứng dụng tự đọc `.env` ở thư mục chạy lệnh (`npm start`), thư mục app, hoặc cạnh file
+`.exe` (bản đóng gói). Biến đã đặt cho tiến trình được ưu tiên hơn `.env`.
+
+- Thứ tự: giá trị lưu trên app → biến môi trường/`.env` → mặc định. Đã lưu trên app thì sửa 13 biến đó trong `.env`
+  không còn tác dụng.
+- Lưu ở `{userData}/settings.json` mục `env`, `envSecret`. Token và khoá mã hoá theo tài khoản Windows; chép file sang
+  máy hoặc tài khoản khác thì phải nhập lại.
+- Có hiệu lực sau khi khởi động lại app: nút "Lưu và khởi động lại" (bị từ chối khi đang có job).
+- `SBOK_ADMIN_ALERT_URL`: production `https://admin.xvibe.me/api/admin` (qua Kong), local `http://localhost:2020`.
+  `SBOK_ADMIN_API_KEY` trùng `OOM_API_KEY` của admin-service.
+- "Khởi động cùng Windows" (mặc định tắt): app tự mở, thu nhỏ ở taskbar. Chạy từ mã nguồn mà chuyển thư mục repo thì
+  tích lại ô này.
 
 ## Chạy local không Cloudflare
 Dùng để build và test cả luồng trên một máy, sbok-service và sbok-tunnel gọi nhau qua `localhost:port` (BR-11a).

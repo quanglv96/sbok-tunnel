@@ -16,6 +16,15 @@ contextBridge.exposeInMainWorld('sbok', {
     get: () => ipcRenderer.invoke('split:get'),
     save: (input) => ipcRenderer.invoke('split:save', input),
   },
+  env: {
+    get: () => ipcRenderer.invoke('env:get'),
+    save: (input) => ipcRenderer.invoke('env:save', input),
+  },
+  restart: () => ipcRenderer.invoke('app:restart'),
+  autostart: {
+    get: () => ipcRenderer.invoke('autostart:get'),
+    set: (on) => ipcRenderer.invoke('autostart:set', on),
+  },
   onState: (cb) => ipcRenderer.on('sbok:state', (_e, s) => cb(s)),
   onLog: (cb) => ipcRenderer.on('sbok:log', (_e, line) => cb(line)),
 });
