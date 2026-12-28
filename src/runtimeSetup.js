@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
 const ollama = require('./ollama');
+const { sleep } = require('./retry');
 
 /** Lệnh kiểm VieNeu-TTS đã cài (SDK `vieneu`, theo README tác giả). */
 const TTS_IMPORT = 'from vieneu import Vieneu; import numpy';
@@ -42,6 +43,11 @@ const PYPI_INDEX = 'https://pypi.org/simple';
 const REQUIREMENTS = path.join(__dirname, '..', 'python', 'requirements-runtime.txt');
 const TTS_SCRIPT = path.join(__dirname, '..', 'python', 'tts_runner.py');
 const MAX_REDIRECTS = 5;
+const IDLE_TIMEOUT_MS = 60_000;
+/** Số lần đứt mạng liên tiếp mà không tải thêm được byte nào thì bỏ cuộc. */
+const MAX_STALLED = 5;
+const NETWORK_ERRORS = new Set(['ECONNRESET', 'ECONNABORTED', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN',
+  'ENETUNREACH', 'ENETDOWN', 'EHOSTUNREACH', 'ERR_STREAM_PREMATURE_CLOSE']);
 
 function exec(cmd, args, { env, timeout = 30_000 } = {}) {
   return new Promise((resolve) => {
@@ -52,8 +58,12 @@ function exec(cmd, args, { env, timeout = 30_000 } = {}) {
   });
 }
 
-function httpsGet(url) {
-  return new Promise((resolve, reject) => https.get(url, resolve).on('error', reject));
+function httpsGet(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers }, resolve).on('error', reject);
+    // Kết nối treo (không có byte nào) cũng coi là đứt để tải tiếp, không chờ vô hạn
+    req.setTimeout(IDLE_TIMEOUT_MS, () => req.destroy(Object.assign(new Error('kết nối treo'), { code: 'ETIMEDOUT' })));
+  });
 }
 
 /** Env cho Python/pip: bỏ PIP_* và PYTHON* để nguồn/index không bị cấu hình ngoài code thay đổi (TC-54). */
@@ -77,54 +87,100 @@ function assertAllowed(url) {
   return u;
 }
 
-/** Tải 1 mục manifest: chỉ https + host allowlist (kiểm lại ở mỗi redirect); có SHA-256 ghim mà sai thì xoá file. */
-async function download(item, dest, get = httpsGet, onProgress = () => {}) {
-  if (!item.url) throw new Error(`${item.name}: chưa có nguồn trong app, không cài`);
+/** GET theo redirect, kiểm https + host allowlist ở mỗi chặng. */
+async function getFollow(item, get, headers) {
   let url = item.url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const u = assertAllowed(url);
-    const res = await get(u.href);
-    if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-      res.resume();
-      url = new URL(res.headers.location, u).href;
-      continue;
-    }
-    if (res.statusCode !== 200) {
-      res.resume();
-      throw new Error(`${item.name}: tải lỗi HTTP ${res.statusCode}`);
-    }
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    const hash = crypto.createHash('sha256');
-    const total = Number(res.headers['content-length']) || 0;
-    let received = 0;
-    let lastPct = -1;
-    onProgress(0, total);
-    try {
-      await pipeline(res, async function* (src) {
-        for await (const chunk of src) {
-          hash.update(chunk);
-          received += chunk.length;
-          // Báo theo từng 1 % (không biết dung lượng thì mỗi 1 MB) để không dội IPC
-          const pct = total ? Math.floor((received * 100) / total) : Math.floor(received / 1048576);
-          if (pct !== lastPct) {
-            lastPct = pct;
-            onProgress(received, total);
-          }
-          yield chunk;
-        }
-      }, fs.createWriteStream(dest));
-    } catch (err) {
-      fs.rmSync(dest, { force: true });
-      throw err;
-    }
-    const actual = hash.digest('hex');
-    if (item.sha256 && actual !== item.sha256) {
-      fs.rmSync(dest, { force: true });
-      throw new Error(`${item.name}: SHA-256 không khớp (nhận ${actual}), đã xoá file`);
-    }
-    return dest;
+    const res = await get(u.href, headers);
+    if (!(res.statusCode >= 300 && res.statusCode < 400 && res.headers.location)) return res;
+    res.resume();
+    url = new URL(res.headers.location, u).href;
   }
   throw new Error(`${item.name}: quá ${MAX_REDIRECTS} lần redirect`);
+}
+
+/** Tải (tiếp) vào dest từ byte `offset`; server không hỗ trợ Range (trả 200) thì ghi lại từ đầu. */
+async function fetchFrom(item, dest, offset, get, onProgress) {
+  // Luôn đi lại từ URL gốc: link ký của GitHub sau redirect có hạn
+  const res = await getFollow(item, get, offset ? { Range: `bytes=${offset}-` } : {});
+  const resumed = offset > 0 && res.statusCode === 206;
+  if (res.statusCode !== 200 && !resumed) {
+    res.resume();
+    throw Object.assign(new Error(`${item.name}: tải lỗi HTTP ${res.statusCode}`),
+      { retry: res.statusCode === 429 || res.statusCode >= 500 });
+  }
+  if (resumed && !String(res.headers['content-range']).startsWith(`bytes ${offset}-`)) {
+    res.destroy();
+    throw new Error(`${item.name}: server trả sai đoạn tải tiếp`);
+  }
+  let received = resumed ? offset : 0;
+  const length = Number(res.headers['content-length']) || 0;
+  const total = length ? received + length : 0;
+  let lastPct = -1;
+  onProgress(received, total);
+  const out = fs.createWriteStream(dest, { flags: resumed ? 'a' : 'w' });
+  try {
+    await pipeline(res, async function* (src) {
+      for await (const chunk of src) {
+        received += chunk.length;
+        // Báo theo từng 1 % (không biết dung lượng thì mỗi 1 MB) để không dội IPC
+        const pct = total ? Math.floor((received * 100) / total) : Math.floor(received / 1048576);
+        if (pct !== lastPct) {
+          lastPct = pct;
+          onProgress(received, total);
+        }
+        yield chunk;
+      }
+    }, out);
+  } catch (err) {
+    // Chờ ghi xong hẳn để kích thước file là điểm tải tiếp đúng
+    if (!out.closed) await new Promise((resolve) => out.once('close', resolve));
+    throw err;
+  }
+}
+
+async function sha256File(file) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+/**
+ * Tải 1 mục manifest: chỉ https + host allowlist (kiểm lại ở mỗi redirect); có SHA-256 ghim mà sai thì xoá file.
+ * Đứt mạng giữa chừng thì tải tiếp từ chỗ dừng; chỉ bỏ cuộc khi MAX_STALLED lần liên tiếp không nhận thêm được gì.
+ */
+async function download(item, dest, get = httpsGet, onProgress = () => {}, { wait = sleep, onRetry = () => {} } = {}) {
+  if (!item.url) throw new Error(`${item.name}: chưa có nguồn trong app, không cài`);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  // ponytail: chỉ tải tiếp trong cùng lần chạy; muốn qua lần mở app sau thì giữ file .part kèm phiên bản
+  fs.rmSync(dest, { force: true });
+  let best = 0;
+  let stalled = 0;
+  try {
+    for (let offset = 0; ;) {
+      try {
+        await fetchFrom(item, dest, offset, get, onProgress);
+        break;
+      } catch (err) {
+        if (!err.retry && !NETWORK_ERRORS.has(err.code)) throw err;
+        offset = fs.existsSync(dest) ? fs.statSync(dest).size : 0;
+        stalled = offset > best ? 0 : stalled + 1;
+        best = Math.max(best, offset);
+        if (stalled >= MAX_STALLED) throw err;
+        onRetry(err, offset);
+        await wait(1000 * 2 ** stalled);
+      }
+    }
+    if (item.sha256) {
+      const actual = await sha256File(dest);
+      if (actual !== item.sha256) throw new Error(`${item.name}: SHA-256 không khớp (nhận ${actual}), đã xoá file`);
+    }
+    return dest;
+  } catch (err) {
+    fs.rmSync(dest, { force: true });
+    throw err;
+  }
 }
 
 /** Các gói pip ghim `==` trong requirements-runtime.txt (bỏ dòng trống/chú thích). */
@@ -177,6 +233,9 @@ async function ensureRuntime({ dataDir, log = console.log, onProgress = () => {}
     dlRaw(item, dest, undefined, (received, total) => {
       progress(step, `Tải ${item.name}`, received, total);
       onBytes(received, total);
+    }, {
+      onRetry: (err, offset) =>
+        log(`[setup] Tải ${item.name} bị ngắt (${err.code || err.message}), tải tiếp từ ${(offset / 1048576).toFixed(1)} MB`),
     });
   // AC-14: log từng bước kiểm môi trường (cùng mẫu chữ với pipeline#step)
   const step = (name) => {

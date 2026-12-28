@@ -39,6 +39,47 @@ test('#119: download báo tiến độ received/total theo content-length; khôn
   assert.ok(noLen.every(([, t]) => t === 0));
 });
 
+/** Trả `body` rồi đứt kết nối như log thực tế: aborted (ECONNRESET). */
+const cut = (statusCode, body, headers = {}) => Object.assign(Readable.from((async function* () {
+  yield Buffer.from(body);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  throw Object.assign(new Error('aborted'), { code: 'ECONNRESET' });
+})()), { statusCode, headers });
+const noWait = { wait: async () => {} };
+
+test('đứt mạng giữa chừng → tải tiếp bằng Range từ chỗ dừng, file ghép đúng SHA-256', async () => {
+  const dest = path.join(tmp('sbok-dl-'), 'f.zip');
+  const ranges = [];
+  const seen = [];
+  await download(item, dest, async (url, headers) => {
+    ranges.push(headers.Range);
+    return ranges.length === 1 ? cut(200, 'ab', { 'content-length': '3' })
+      : reply(206, 'c', { 'content-length': '1', 'content-range': 'bytes 2-2/3' });
+  }, (r, t) => seen.push([r, t]), noWait);
+  assert.deepStrictEqual(ranges, [undefined, 'bytes=2-']);
+  assert.strictEqual(fs.readFileSync(dest, 'utf8'), 'abc');
+  assert.deepStrictEqual(seen.at(-1), [3, 3]);
+});
+
+test('server bỏ qua Range (200) → ghi lại từ đầu, không nối trùng', async () => {
+  const dest = path.join(tmp('sbok-dl-'), 'f.zip');
+  let n = 0;
+  await download(item, dest, async () => (++n === 1 ? cut(200, 'ab') : reply(200, 'abc')), undefined, noWait);
+  assert.strictEqual(fs.readFileSync(dest, 'utf8'), 'abc');
+});
+
+test('đứt mãi không thêm byte nào → bỏ cuộc sau 5 lần, xoá file; HTTP 404 → không thử lại', async () => {
+  const dest = path.join(tmp('sbok-dl-'), 'f.zip');
+  let n = 0;
+  const down = async () => { n++; throw Object.assign(new Error('x'), { code: 'ECONNRESET' }); };
+  await assert.rejects(download(item, dest, down, undefined, noWait), { code: 'ECONNRESET' });
+  assert.strictEqual(n, 5);
+  n = 0;
+  await assert.rejects(download(item, dest, async () => { n++; return reply(404); }, undefined, noWait), /HTTP 404/);
+  assert.strictEqual(n, 1);
+  assert.ok(!fs.existsSync(dest));
+});
+
 test('TC-53: http, host ngoài allowlist, redirect ra ngoài → từ chối trước khi ghi file', async () => {
   const dest = path.join(tmp('sbok-dl-'), 'f.zip');
   const calls = [];
