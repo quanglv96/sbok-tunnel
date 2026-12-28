@@ -87,6 +87,10 @@ Chạy trên máy có quyền đẩy lên GitHub, khi mọi thay đổi đã com
 - Bản đầu 1.0.0: `git tag -a v1.0.0 -m "release v1.0.0"` rồi `npm run release:publish`.
 - GitHub Actions build bộ cài khi có tag `v*`; tag phải khớp `version` trong `package.json`. Tải
   `sbok-worker-setup-<phiên bản>.exe` ở trang Releases của repo. Bộ cài chưa ký số, Windows có thể cảnh báo.
+- Tạo bộ cài ngay trên máy Windows: `npm install` rồi `npm run dist`. Gửi client file
+  `dist/sbok-worker-setup-<phiên bản>.exe`. Lệnh này không đổi phiên bản, không đẩy gì lên GitHub.
+- Dùng `npm run dist` để thử hoặc gửi file trực tiếp. Muốn client tải từ Releases và app đã cài nhận bản mới thì dùng
+  `npm run release:*`.
 - App đã cài tự kiểm tra bản mới khi mở và mỗi 6 giờ. Tải và cài ở thẻ "Phiên bản", tab "Kết nối & khởi động". Repo
   phải công khai thì app mới tải được.
 - Cập nhật giữ cấu hình đã lưu trên app và thư mục data, không giữ `.env` cạnh `.exe`: bấm "Lưu" ở cả hai tab cấu hình

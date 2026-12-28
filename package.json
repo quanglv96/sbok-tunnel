@@ -7,6 +7,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test",
+    "dist": "npx --yes electron-builder@26.15.3 --win --publish never",
     "preversion": "npm test",
     "release:patch": "npm version patch && npm run release:publish",
     "release:minor": "npm version minor && npm run release:publish",

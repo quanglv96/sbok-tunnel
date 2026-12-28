@@ -30,6 +30,11 @@ test('TC-25, TC-27: workflow so tag trước khi tạo Release, ghim công cụ 
   assert.doesNotMatch(yml, /subswap|code\.tgz/);
 });
 
+test('TC-42: lệnh dist không đẩy lên GitHub, cùng phiên bản công cụ đóng gói với workflow', () => {
+  const [tool] = read('.github/workflows/release.yml').match(/electron-builder@\d+\.\d+\.\d+/);
+  assert.strictEqual(scripts.dist, `npx --yes ${tool} --win --publish never`);
+});
+
 test('AC-11: mọi gói tải về trong package-lock.json đều có mã kiểm toàn vẹn', () => {
   const { packages } = JSON.parse(read('package-lock.json'));
   const missing = Object.keys(packages).filter((k) => packages[k].resolved && !packages[k].integrity);
