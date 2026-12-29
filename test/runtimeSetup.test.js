@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const { Readable } = require('stream');
 const {
   ALLOWED_HOSTS, MANIFEST, PYPI_INDEX, REQUIREMENTS, TTS_IMPORT,
@@ -204,6 +205,71 @@ test('#109: Python/ffmpeg ở PATH chạy được vẫn bị bỏ qua → cài 
   const r = await ensureRuntime({ dataDir, log: () => {}, deps: { run: m.run, download: m.dl, requirementsFile: req } });
   assert.deepStrictEqual(r, { pythonPath: m.py, ffmpegPath: m.ff, errors: [] });
   assert.deepStrictEqual(m.downloads, [MANIFEST.python.name, MANIFEST.getPip.name, MANIFEST.ffmpeg.name, 'model']);
+});
+
+const noPython = spawnSync('python', ['--version']).status !== 0 && 'máy không có python';
+
+/** Chạy TTS_IMPORT bằng Python thật với các module giả trong cwd (đứng trước site-packages). */
+function checkImport(tokenizerBody) {
+  const cwd = tmp('sbok-py-');
+  fs.writeFileSync(path.join(cwd, 'vieneu.py'), 'class Vieneu: pass\n');
+  fs.writeFileSync(path.join(cwd, 'numpy.py'), '');
+  fs.writeFileSync(path.join(cwd, 'tokenizers.py'), `class Tokenizer:\n    ${tokenizerBody}\n`);
+  return spawnSync('python', ['-c', TTS_IMPORT], { cwd, env: runtimeEnv(cwd), encoding: 'utf8' });
+}
+
+test('BUG-009 TC-1: tokenizers thiếu encode → lệnh kiểm báo lỗi', { skip: noPython }, () => {
+  const r = checkImport('pass');
+  assert.notStrictEqual(r.status, 0);
+  assert.match(r.stderr, /AttributeError.*encode/);
+});
+
+test('BUG-009 TC-2: tokenizers có encode → lệnh kiểm đạt', { skip: noPython }, () => {
+  const r = checkImport('def encode(self): pass');
+  assert.strictEqual(r.status, 0, r.stderr);
+});
+
+/** Máy đã có Python, pip, ffmpeg, model; `importResults` là kết quả từng lần kiểm TTS_IMPORT. */
+async function runWithImportResults(importResults) {
+  const dataDir = tmp('sbok-rt-');
+  const has = new Set(['model']);
+  const m = fakeMachine(dataDir, has);
+  has.add(`${m.py} --version`).add(`${m.py} -m pip --version`).add(`${m.ff} -version`);
+  let pipRuns = 0;
+  const run = async (cmd, args, opts) => {
+    if (args.includes(TTS_IMPORT)) return { ok: importResults.shift(), out: '' };
+    if (args.includes('-r')) pipRuns++;
+    return m.run(cmd, args, opts);
+  };
+  const r = await ensureRuntime({ dataDir, log: () => {}, deps: { run, download: m.dl } });
+  assert.deepStrictEqual(m.downloads, []);
+  assert.deepStrictEqual(importResults, []);
+  return { ...r, py: m.py, pipRuns };
+}
+
+test('BUG-009 TC-3: kiểm lỗi rồi pip cài lại đạt → sẵn sàng', async () => {
+  const r = await runWithImportResults([false, true]);
+  assert.strictEqual(r.pipRuns, 1);
+  assert.strictEqual(r.pythonPath, r.py);
+  assert.deepStrictEqual(r.errors, []);
+});
+
+test('BUG-009 TC-4: cài lại xong vẫn lỗi → báo đỏ VieNeu-TTS, pythonPath null', async () => {
+  const r = await runWithImportResults([false, false]);
+  assert.strictEqual(r.pipRuns, 1);
+  assert.strictEqual(r.pythonPath, null);
+  assert.strictEqual(r.errors.length, 1);
+  assert.match(r.errors[0], /VieNeu-TTS/);
+});
+
+test('BUG-009 TC-5: môi trường đang tốt → không gọi pip', async () => {
+  const r = await runWithImportResults([true]);
+  assert.strictEqual(r.pipRuns, 0);
+  assert.strictEqual(r.pythonPath, r.py);
+});
+
+test('BUG-009 TC-6: ghim đúng bản vieneu và tokenizers', () => {
+  assert.deepStrictEqual(readRequirements(), ['vieneu==3.8.4', 'tokenizers==0.23.3']);
 });
 
 test('chỉ thiếu ffmpeg trong runtime → chỉ cài ffmpeg vào {dataDir}/runtime', async () => {

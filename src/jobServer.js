@@ -15,6 +15,39 @@ function tokenOk(expected, actual) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+/** Hàng đợi job, chạy tuần tự. BUG-009: môi trường chưa đạt thì giữ job (không mất lượt đọc tiếp); đạt rồi main gọi `drain`. */
+function createJobQueue({ isReady, runJob, log }) {
+  const queue = [];
+  let busy = false;
+
+  function enqueue(job) {
+    queue.push(job);
+    if (!isReady()) log(`Task ${job.taskId}: chờ môi trường sẵn sàng rồi mới chạy`);
+    drain();
+  }
+
+  async function drain() {
+    if (busy) return;
+    busy = true;
+    while (queue.length && isReady()) {
+      const job = queue.shift();
+      await runJob(job).catch((err) => log(`Job ${job.taskId} lỗi: ${err.message}`));
+    }
+    busy = false;
+  }
+
+  return {
+    enqueue,
+    drain,
+    nextPosition: () => queue.length + 1,
+    /**
+     * #208: có job đang chạy hoặc đang chờ (chặn "Nghe thử", khởi động lại, cài bản mới). Không tính lượt đọc tiếp
+     * đang chờ môi trường: đã lưu trong job.json, mở lại app là nạp lại.
+     */
+    isBusy: () => busy || queue.some((job) => !job.resume),
+  };
+}
+
 /**
  * HTTP local (expose qua Cloudflare Tunnel): GET /health cho heartbeat, POST /jobs nhận PDF (raw body),
  * POST /chapters/upload?taskId=&index= yêu cầu đẩy MP3 chương lên R2 (BR-19, chạy ngoài hàng đợi TTS). Mọi request
@@ -22,23 +55,7 @@ function tokenOk(expected, actual) {
  * `onQueued(job, position)`: sau 202 báo backend QUEUED (916-dev); lỗi bỏ qua, job vẫn vào hàng đợi.
  */
 function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUpload = () => {}, log = console.log }) {
-  const queue = [];
-  let busy = false;
-
-  function enqueue(job) {
-    queue.push(job);
-    drain();
-  }
-
-  async function drain() {
-    if (busy) return;
-    busy = true;
-    while (queue.length) {
-      const job = queue.shift();
-      await runJob(job).catch((err) => log(`Job ${job.taskId} lỗi: ${err.message}`));
-    }
-    busy = false;
-  }
+  const { enqueue, drain, isBusy, nextPosition } = createJobQueue({ isReady, runJob, log });
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -99,7 +116,7 @@ function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUploa
         return;
       }
       const job = { taskId, pdfPath, fileName: (url.searchParams.get('fileName') || 'book.pdf').slice(0, 255) };
-      const position = queue.length + 1;
+      const position = nextPosition();
       res.writeHead(202).end();
       log(`Nhận job ${taskId} (${size} B), hàng đợi ${position}`);
       // báo QUEUED xong mới cho chạy, để sự kiện không đến sau VERIFYING
@@ -114,8 +131,8 @@ function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUploa
       server.closeAllConnections();
     },
     enqueue,
-    /** #208: có job đang chạy hoặc đang chờ (chặn "Nghe thử"). */
-    isBusy: () => busy || queue.length > 0,
+    drain,
+    isBusy,
   };
 }
 

@@ -9,8 +9,8 @@ const { execFile } = require('child_process');
 const ollama = require('./ollama');
 const { sleep } = require('./retry');
 
-/** Lệnh kiểm VieNeu-TTS đã cài (SDK `vieneu`, theo README tác giả). */
-const TTS_IMPORT = 'from vieneu import Vieneu; import numpy';
+/** Lệnh kiểm VieNeu-TTS đã cài (SDK `vieneu`, theo README tác giả) và `tokenizers` còn hàm `encode` SDK gọi (BUG-009). */
+const TTS_IMPORT = 'from vieneu import Vieneu; import numpy; from tokenizers import Tokenizer; Tokenizer.encode';
 
 /** BR-15 (#93): chỉ tải từ các host này. Hằng số, không đọc từ env, settings.json hay IPC. */
 const ALLOWED_HOSTS = new Set([

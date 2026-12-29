@@ -145,6 +145,7 @@ function prepare() {
     preparing = null;
     state.progress = null;
     pushState();
+    jobServer.drain(); // BUG-009: chạy job đã chờ trong lúc kiểm/cài môi trường
   });
   return preparing;
 }
