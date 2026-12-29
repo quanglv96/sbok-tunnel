@@ -1,6 +1,6 @@
 {
   "name": "sbok-tunnel",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "description": "SBOK worker: Cloudflare Tunnel, sandbox PDF, tách chương, VieNeu-TTS, đẩy R2",
   "main": "boot.js",
