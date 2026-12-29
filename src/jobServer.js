@@ -42,9 +42,11 @@ function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUploa
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    // FEAT-043: Cloudflare giữ nguyên tiền tố /sbok khi chuyển tiếp; bỏ một lần, riêng /sbok là xem trạng thái
+    const route = url.pathname.replace(/^\/sbok\/?$/, '/health').replace(/^\/sbok(?=\/)/, '');
     // BR-22: một dòng mỗi request, không token/query/body; heartbeat /health OK thì không log (15 s một lần)
     res.on('finish', () => {
-      if (url.pathname === '/health' && res.statusCode < 400) return;
+      if (url.pathname.endsWith('/health') && res.statusCode < 400) return;
       const id = url.searchParams.get('taskId') || '';
       log(`${req.method} ${url.pathname}${TASK_ID.test(id) ? ` task ${id}` : ''} → ${res.statusCode}`);
     });
@@ -52,11 +54,11 @@ function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUploa
       res.writeHead(401).end();
       return;
     }
-    if (req.method === 'GET' && url.pathname === '/health') {
+    if (req.method === 'GET' && route === '/health') {
       res.writeHead(isReady() ? 200 : 503).end();
       return;
     }
-    if (req.method === 'POST' && url.pathname === '/chapters/upload') {
+    if (req.method === 'POST' && route === '/chapters/upload') {
       const id = url.searchParams.get('taskId') || '';
       const index = url.searchParams.get('index') || '';
       if (!TASK_ID.test(id) || !/^\d{1,6}$/.test(index)) {
@@ -68,7 +70,7 @@ function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUploa
         .catch((err) => log(`Đẩy chương ${id}/${index} lỗi: ${err.message}`));
       return;
     }
-    if (req.method !== 'POST' || url.pathname !== '/jobs') {
+    if (req.method !== 'POST' || route !== '/jobs') {
       res.writeHead(404).end();
       return;
     }

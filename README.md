@@ -74,6 +74,14 @@ thành `.env` rồi điền giá trị. Ứng dụng tự đọc `.env` ở thư
 - "Khởi động cùng Windows" (mặc định tắt): app tự mở, thu nhỏ ở taskbar. Chạy từ mã nguồn mà chuyển thư mục repo thì
   tích lại ô này.
 
+## Nhận request qua Cloudflare (`/sbok`)
+App nhận cả `/sbok/...` và đường dẫn cũ. `GET /sbok` (kèm header `X-Worker-Token`) trả 200 khi sẵn sàng, 503 khi chưa.
+
+- Cloudflare, Public Hostname của tunnel: host `tunnel-social.xvibe.me`, path `^/sbok`, service `http://localhost:7860`
+  (đúng cổng trên app), đặt trên luật chung cùng host.
+- `SBOK_WORKER_URL` ở sbok-service: production `https://tunnel-social.xvibe.me/sbok`, local `http://localhost:7860`.
+- Thứ tự: cập nhật app → đổi luật Cloudflare → đổi `SBOK_WORKER_URL` rồi deploy sbok-service.
+
 ## Phát hành và cập nhật
 Chạy trên máy có quyền đẩy lên GitHub, khi mọi thay đổi đã commit. Test đỏ hoặc còn file sửa dở thì lệnh dừng.
 
