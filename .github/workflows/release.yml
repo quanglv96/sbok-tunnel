@@ -39,6 +39,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # FEAT-044: gói chỉ-code cho app đã cài; danh sách khớp `files` của electron-builder.yml, trừ boot.js
+      - name: Upload code package
+        shell: bash
+        run: |
+          tar -czf code.tgz package.json main.js preload.js src renderer python
+          gh release upload "$GITHUB_REF_NAME" code.tgz --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
       - name: Publish release
         shell: bash
         run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest

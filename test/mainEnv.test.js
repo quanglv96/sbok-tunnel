@@ -10,14 +10,16 @@ const os = require('os');
 const path = require('path');
 const realConfig = require('../src/config');
 const { readSettings, writeSettings } = require('../src/settings');
+const { version: current } = require('../package.json');
 
 const MAIN = require.resolve('../main.js');
 const realLoad = Module._load;
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'sbok-main-'));
 
-async function startMain({ argv = ['.'], settings = {}, busy = false, packaged = false, onInstall = () => {} } = {}) {
+async function startMain({ argv = ['.'], settings = {}, busy = false, packaged = false, codeOk = false, onInstall = () => {} } = {}) {
   const userData = tmp();
   const appPath = tmp();
+  process.resourcesPath = appPath; // chỉ Electron mới có
   const file = path.join(userData, 'settings.json');
   writeSettings(file, { dataDir: userData, ...settings });
   const handlers = {};
@@ -74,6 +76,10 @@ async function startMain({ argv = ['.'], settings = {}, busy = false, packaged =
     './src/pipeline': {},
     './src/retryQueue': { createRetryQueue: () => ({ load() {} }) },
     './src/tts/ttsRunner': {},
+    './src/codeUpdate': {
+      readPkg: (dir) => ({ dir }),
+      downloadCode: async (o) => { seen.code = o; order.push('code'); return codeOk; },
+    },
   };
   const realArgv = process.argv;
   process.argv = ['electron.exe', ...argv];
@@ -177,10 +183,11 @@ test('TC-37: kiểm tra bản mới khi mở app và mỗi 6 giờ; cài thì d�
   assert.strictEqual(m.seen.interval.ms, 6 * 60 * 60 * 1000);
   m.seen.interval.fn();
   m.handlers['update:check']();
-  m.seen.autoUpdater.emit('update-available', { version: '1.0.1' });
-  assert.deepStrictEqual(update(), { current: '0', status: 'available', version: '1.0.1' });
+  m.seen.autoUpdater.emit('update-available', { version: '99.0.0' });
+  assert.deepStrictEqual(update(), { current, status: 'available', version: '99.0.0' });
   m.handlers['update:download']();
-  m.seen.autoUpdater.emit('update-downloaded', { version: '1.0.1' });
+  await new Promise((r) => setImmediate(r));
+  m.seen.autoUpdater.emit('update-downloaded', { version: '99.0.0' });
   let kept = 0;
   const close = () => m.seen.close({ preventDefault: () => { kept += 1; } });
   m.seen.win.hide = () => {};
@@ -188,7 +195,21 @@ test('TC-37: kiểm tra bản mới khi mở app và mỗi 6 giờ; cài thì d�
   assert.deepStrictEqual(m.handlers['update:install'](), { ok: true });
   close();
   assert.strictEqual(kept, 1, 'sau khi bấm cài thì cửa sổ được đóng thật');
-  assert.deepStrictEqual(m.order, ['check', 'tunnel start', 'check', 'check', 'download', 'tunnel stop', 'quitAndInstall']);
+  assert.deepStrictEqual(m.order, ['check', 'tunnel start', 'check', 'check', 'code', 'download', 'tunnel stop', 'quitAndInstall']);
+  m.done();
+});
+
+test('FEAT-044 TC-2: tải được gói code thì bấm cài chỉ dừng tunnel và mở lại app, không chạy bộ cài', async () => {
+  const m = await startMain({ settings: saved, packaged: true, codeOk: true });
+  m.seen.autoUpdater.emit('update-available', { version: '99.0.0' });
+  m.handlers['update:download']();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(m.seen.code.version, '99.0.0');
+  assert.strictEqual(m.seen.code.root, path.join(path.dirname(m.file), 'code'));
+  assert.deepStrictEqual(m.seen.code.shell, { dir: m.appPath });
+  assert.strictEqual(m.seen.code.updateYml, path.join(m.appPath, 'app-update.yml'));
+  assert.deepStrictEqual(m.handlers['update:install'](), { ok: true });
+  assert.deepStrictEqual(m.order, ['check', 'tunnel start', 'code', 'tunnel stop', ['relaunch', ['.']], 'exit']);
   m.done();
 });
 
@@ -199,7 +220,7 @@ test('TC-38, TC-40: có job thì không cài, tunnel vẫn chạy; chạy từ m
   assert.deepStrictEqual(m.order, ['check', 'tunnel start']);
   m.done();
   const dev = await startMain();
-  assert.deepStrictEqual(dev.handlers['sbok:snapshot']().update, { current: '0', status: 'source' });
+  assert.deepStrictEqual(dev.handlers['sbok:snapshot']().update, { current, status: 'source' });
   assert.deepStrictEqual(dev.order, []);
   dev.done();
 });
@@ -209,6 +230,6 @@ test('TC-21: cấu hình lưu trong lúc cài môi trường không bị ghi đ�
     onInstall: (file) => writeSettings(file, { ...readSettings(file), env: { SBOK_WORKER_PORT: '9999' } }),
   });
   assert.strictEqual(readSettings(m.file).env.SBOK_WORKER_PORT, '9999');
-  assert.strictEqual(readSettings(m.file).appVersion, '0');
+  assert.strictEqual(readSettings(m.file).appVersion, current);
   m.done();
 });

@@ -11,7 +11,7 @@ const { createUpdater } = require('../src/updater');
 /** autoUpdater giả: giống electron-updater, lỗi vừa phát sự kiện 'error' vừa reject. */
 function setup({ packaged = true } = {}) {
   const calls = [];
-  const ctx = { busy: false, checkError: null, downloadError: null };
+  const ctx = { busy: false, checkError: null, downloadError: null, codeOk: false };
   const autoUpdater = new EventEmitter();
   const run = (name, key) => async () => {
     calls.push(name);
@@ -24,7 +24,9 @@ function setup({ packaged = true } = {}) {
   autoUpdater.quitAndInstall = () => calls.push('quitAndInstall');
   const states = [];
   const updater = createUpdater({
-    autoUpdater, packaged, isBusy: () => ctx.busy, beforeInstall: () => calls.push('beforeInstall'),
+    autoUpdater, packaged, current: '1.0.0', isBusy: () => ctx.busy, beforeInstall: () => calls.push('beforeInstall'),
+    downloadCode: async (version) => { calls.push(`code ${version}`); return ctx.codeOk; },
+    restart: () => calls.push('restart'),
     onState: (s) => states.push(s), log: () => {},
   });
   return { ctx, calls, autoUpdater, updater, states, last: () => states.at(-1) };
@@ -49,7 +51,7 @@ test('TC-34: không có bản mới', () => {
   assert.deepStrictEqual(t.last(), { status: 'latest' });
 });
 
-test('TC-35, TC-36: tải một lần, % tăng dần, đến hẹn kiểm tra không làm mất trạng thái', () => {
+test('TC-35, TC-36: tải một lần, % tăng dần, đến hẹn kiểm tra không làm mất trạng thái', async () => {
   const t = setup();
   t.updater.download();
   assert.deepStrictEqual(t.calls, [], 'chưa có bản mới thì không tải');
@@ -57,12 +59,50 @@ test('TC-35, TC-36: tải một lần, % tăng dần, đến hẹn kiểm tra kh
   t.updater.download();
   t.updater.download();
   t.updater.check();
+  await tick();
   for (const percent of [10.2, 10.9, 55]) t.autoUpdater.emit('download-progress', { percent });
   assert.deepStrictEqual(t.states.filter((s) => s.status === 'downloading').map((s) => s.percent), [0, 10, 55]);
   t.autoUpdater.emit('update-downloaded', { version: '1.0.1' });
   t.updater.check();
   assert.deepStrictEqual(t.last(), { status: 'downloaded', version: '1.0.1' });
-  assert.deepStrictEqual(t.calls, ['download']);
+  assert.deepStrictEqual(t.calls, ['code 1.0.1', 'download']);
+});
+
+test('FEAT-044 TC-1, TC-2, TC-10: dùng được gói code thì không tải bộ cài, cài là khởi động lại, có job thì từ chối', async () => {
+  const t = setup();
+  t.ctx.codeOk = true;
+  t.autoUpdater.emit('update-available', { version: '1.0.1' });
+  t.updater.download();
+  await tick();
+  assert.deepStrictEqual(t.last(), { status: 'downloaded', version: '1.0.1' });
+  t.ctx.busy = true;
+  assert.deepStrictEqual(t.updater.install(), { ok: false, error: 'Đang có job, cài khi job xong' });
+  assert.strictEqual(t.last().status, 'downloaded');
+  assert.deepStrictEqual(t.calls, ['code 1.0.1']);
+  t.ctx.busy = false;
+  assert.deepStrictEqual(t.updater.install(), { ok: true });
+  assert.deepStrictEqual(t.calls, ['code 1.0.1', 'restart']);
+});
+
+test('FEAT-044 TC-9: gói code lỗi rồi bộ cài cũng lỗi thì báo lỗi, bấm lại tải được', async () => {
+  const t = setup();
+  t.autoUpdater.emit('update-available', { version: '1.0.1' });
+  t.ctx.downloadError = new Error('net::ERR_CONNECTION_RESET');
+  t.updater.download();
+  await tick();
+  assert.deepStrictEqual(t.last(), { status: 'error', error: 'net::ERR_CONNECTION_RESET' });
+  t.ctx.codeOk = true;
+  t.updater.check();
+  t.autoUpdater.emit('update-available', { version: '1.0.1' });
+  t.updater.download();
+  await tick();
+  assert.strictEqual(t.last().status, 'downloaded');
+});
+
+test('FEAT-044 TC-15: GitHub báo đúng bản code đang chạy thì là mới nhất', () => {
+  const t = setup();
+  t.autoUpdater.emit('update-available', { version: '1.0.0' });
+  assert.deepStrictEqual(t.last(), { status: 'latest' });
 });
 
 test('TC-37, TC-38: có job thì không cài; rảnh thì dọn dẹp trước rồi mới chạy bộ cài', () => {

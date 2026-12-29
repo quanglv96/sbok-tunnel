@@ -4,6 +4,7 @@ artifactName: sbok-worker-setup-${version}.${ext}
 # Python ngoài phải đọc được python/*.py nên không nén vào app.asar
 asar: false
 files:
+  - boot.js
   - main.js
   - preload.js
   - src/**/*

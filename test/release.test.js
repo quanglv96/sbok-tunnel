@@ -27,7 +27,7 @@ test('TC-25, TC-27: workflow so tag trước khi tạo Release, ghim công cụ 
   assert.match(yml.slice(compare, yml.indexOf('gh release create')), /exit 1/);
   assert.match(yml, /electron-builder@\d+\.\d+\.\d+ --win --publish always/);
   assert.match(yml, /gh release edit .*--draft=false --latest/);
-  assert.doesNotMatch(yml, /subswap|code\.tgz/);
+  assert.doesNotMatch(yml, /subswap/);
 });
 
 test('TC-42: lệnh dist không đẩy lên GitHub, cùng phiên bản công cụ đóng gói với workflow', () => {

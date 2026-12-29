@@ -101,8 +101,15 @@ Chạy trên máy có quyền đẩy lên GitHub, khi mọi thay đổi đã com
   `npm run release:*`.
 - App đã cài tự kiểm tra bản mới khi mở và mỗi 6 giờ. Tải và cài ở thẻ "Phiên bản", tab "Kết nối & khởi động". Repo
   phải công khai thì app mới tải được.
-- Cập nhật giữ cấu hình đã lưu trên app và thư mục data, không giữ `.env` cạnh `.exe`: bấm "Lưu" ở cả hai tab cấu hình
-  trước khi cập nhật.
+- Bấm "Tải bản mới": app tải gói chỉ-code `code.tgz` (lưu ở `{userData}/code/<phiên bản>`), "Cài và khởi động lại" chỉ
+  mở lại app. Đã tải mà chưa bấm cài thì lần mở app sau tự dùng code mới.
+- App tự chuyển sang bộ cài đầy đủ khi `dependencies` hoặc số chính của Electron đổi, thiếu `code.tgz`, hay tải/giải nén
+  lỗi. App cài trước khi có tính năng này cần cập nhật bằng bộ cài đầy đủ một lần cuối.
+- Bản chỉ đổi `boot.js`, `package-lock.json` hoặc bản phụ của Electron: xoá `code.tgz` khỏi release đó để app dùng bộ cài.
+- Code mới lỗi ngay khi mở thì app tự quay về code của bộ cài. Lỗi khi đang chạy: phát hành bản vá, hoặc thoát app, xoá
+  `{userData}/code` rồi mở lại.
+- Cập nhật giữ cấu hình đã lưu trên app và thư mục data. Gói code giữ cả `.env` cạnh `.exe`; bộ cài đầy đủ thì không: bấm
+  "Lưu" ở cả hai tab cấu hình trước khi cập nhật.
 - Chuyển từ chạy mã nguồn sang bản cài: tích lại "Khởi động cùng Windows". Chạy từ mã nguồn thì cập nhật bằng
   `git pull` rồi `npm install`.
 

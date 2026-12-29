@@ -1,11 +1,18 @@
 'use strict';
 
+const { newer } = require('./codeUpdate');
+
 /**
  * FEAT-041 (BR-11, BR-12): cập nhật app từ GitHub Release; chỉ tải và cài khi người dùng bấm.
+ * FEAT-044: thử gói chỉ-code (`downloadCode`) trước, không dùng được mới tải bộ cài. `current`: bản code đang chạy.
  * Trạng thái: checking | latest | available | downloading | downloaded | error | source (chạy từ mã nguồn).
  */
-function createUpdater({ autoUpdater, packaged, isBusy, beforeInstall, onState, log = console.log }) {
+function createUpdater({ autoUpdater, packaged, current, isBusy, downloadCode, restart, beforeInstall, onState, log }) {
   let state = null;
+  let applyUpdate = () => {
+    beforeInstall();
+    autoUpdater.quitAndInstall(false, true);
+  };
   const set = (next) => {
     state = next;
     onState(state);
@@ -15,6 +22,8 @@ function createUpdater({ autoUpdater, packaged, isBusy, beforeInstall, onState, 
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.on('update-not-available', () => set({ status: 'latest' }));
   autoUpdater.on('update-available', ({ version }) => {
+    // electron-updater so với phiên bản bộ cài, có thể cũ hơn code đang chạy
+    if (!newer(version, current)) return set({ status: 'latest' });
     log(`[update] Có bản mới ${version}`);
     set({ status: 'available', version });
   });
@@ -39,17 +48,20 @@ function createUpdater({ autoUpdater, packaged, isBusy, beforeInstall, onState, 
     autoUpdater.checkForUpdates().catch(() => {}); // lỗi đã báo qua sự kiện 'error'
   }
 
-  function download() {
+  async function download() {
     if (state.status !== 'available') return;
+    const { version } = state;
     set({ ...state, status: 'downloading', percent: 0 });
-    autoUpdater.downloadUpdate().catch(() => {}); // như trên
+    if (!(await downloadCode(version))) return autoUpdater.downloadUpdate().catch(() => {}); // như trên
+    applyUpdate = restart;
+    log(`[update] Đã tải gói code ${version}`);
+    set({ status: 'downloaded', version });
   }
 
   function install() {
     if (state.status !== 'downloaded') return { ok: false };
     if (isBusy()) return { ok: false, error: 'Đang có job, cài khi job xong' };
-    beforeInstall();
-    autoUpdater.quitAndInstall(false, true);
+    applyUpdate();
     return { ok: true };
   }
 

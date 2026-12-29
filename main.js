@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, dialog, safeStorage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, net, dialog, safeStorage } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const { loadConfig, loadEnvFile } = require('./src/config');
@@ -19,6 +19,8 @@ const { runtimeEnv } = require('./src/runtimeSetup');
 const { createEnvController, resolveEnv } = require('./src/envSettings');
 const { loginItemOptions } = require('./src/autostart');
 const { createUpdater } = require('./src/updater');
+const { downloadCode, readPkg } = require('./src/codeUpdate');
+const { version: codeVersion } = require('./package.json'); // app.getVersion() là phiên bản bộ cài (FEAT-044)
 
 // Chạy dev: `.env` ở thư mục chạy lệnh, hoặc thư mục app khi Windows tự mở; bản đóng gói: `.env` cạnh file .exe
 const envFile = loadEnvFile([process.cwd(), app.getAppPath(), path.dirname(process.execPath)]);
@@ -70,13 +72,23 @@ const envController = createEnvController({ settingsFile, safeStorage, log });
 const updater = createUpdater({
   autoUpdater,
   packaged: app.isPackaged,
+  current: codeVersion,
   isBusy: () => Boolean(jobServer && jobServer.isBusy()),
+  downloadCode: (version) => downloadCode({
+    version,
+    root: path.join(app.getPath('userData'), 'code'),
+    shell: readPkg(app.getAppPath()),
+    updateYml: path.join(process.resourcesPath, 'app-update.yml'),
+    fetch: (url, options) => net.fetch(url, options),
+    log,
+  }),
+  restart: relaunchApp,
   beforeInstall: () => {
     if (tunnel) tunnel.stop();
     quitting = true; // không thì cửa sổ chỉ ẩn xuống tray, bộ cài không chạy được
   },
   onState: (u) => {
-    state.update = { current: app.getVersion(), ...u };
+    state.update = { current: codeVersion, ...u };
     pushState();
   },
   log,
@@ -115,7 +127,7 @@ function prepare() {
       dataDir: state.dataDir,
       pythonPath: rt.pythonPath || undefined,
       ffmpegPath: rt.ffmpegPath || undefined,
-      appVersion: app.getVersion(),
+      appVersion: codeVersion,
       checkedAt: new Date().toISOString(),
     });
     const result = await startupCheck(config);
@@ -278,7 +290,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.handle('autostart:set', (_e, on) => app.setLoginItemSettings({ ...loginItem, openAtLogin: on === true }));
     ipcMain.handle('update:check', () => updater.check());
-    ipcMain.handle('update:download', () => updater.download());
+    ipcMain.handle('update:download', () => { updater.download(); }); // không chờ: tiến độ gửi qua onState
     ipcMain.handle('update:install', () => updater.install());
     updater.check();
     setInterval(updater.check, 6 * 3600_000); // BR-11: mỗi 6 giờ
