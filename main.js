@@ -302,4 +302,6 @@ if (!app.requestSingleInstanceLock()) {
     win.show();
   });
   app.on('window-all-closed', (e) => e.preventDefault());
+  // FEAT-044 BUG-01: chỉ khi thoát thật; menu File > Exit chỉ ẩn cửa sổ xuống tray nên tunnel phải chạy tiếp
+  app.on('before-quit', () => { if (quitting && tunnel) tunnel.stop(); });
 }

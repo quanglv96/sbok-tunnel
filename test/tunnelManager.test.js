@@ -31,3 +31,22 @@ test('TC-34: cloudflared bị kill -> log dòng rớt và tự khởi động l�
   assert.strictEqual(spawned.length, 2);
   manager.stop();
 });
+
+test('FEAT-044 TC-35: stop() tắt cloudflared và không khởi động lại', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let spawned = 0;
+  let killed = 0;
+  const spawnImpl = () => {
+    const child = new EventEmitter();
+    child.kill = () => { killed += 1; child.emit('exit', null); };
+    spawned += 1;
+    return child;
+  };
+  const manager = createTunnelManager({ cloudflaredPath: 'cloudflared', metricsPort: 1 },
+    { spawnImpl, log: () => {}, fetchImpl: async () => ({ ok: true }) });
+
+  manager.start();
+  manager.stop();
+  t.mock.timers.tick(60_000);
+  assert.deepStrictEqual([spawned, killed], [1, 1]);
+});

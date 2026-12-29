@@ -38,7 +38,8 @@ async function startMain({ argv = ['.'], settings = {}, busy = false, packaged =
   const electron = {
     app: {
       isPackaged: packaged, getAppPath: () => appPath, getPath: () => userData, getVersion: () => '0', setAppUserModelId() {},
-      requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(), on: (n, fn) => { events[n] = fn; }, quit() {},
+      requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(), on: (n, fn) => { events[n] = fn; },
+      quit: () => { if (events['before-quit']) events['before-quit'](); },
       relaunch: (o) => order.push(['relaunch', o.args]), exit: () => order.push('exit'),
       getLoginItemSettings: (o) => { seen.getOpts = o; return seen.login; },
       setLoginItemSettings: ({ openAtLogin, ...o }) => {
@@ -48,7 +49,7 @@ async function startMain({ argv = ['.'], settings = {}, busy = false, packaged =
     },
     BrowserWindow,
     Tray: class { setToolTip() {} setContextMenu() {} },
-    Menu: { buildFromTemplate: () => ({}) },
+    Menu: { buildFromTemplate: (items) => { seen.menu = items; return {}; } },
     ipcMain: { handle: (n, fn) => { handlers[n] = (...a) => fn({}, ...a); } },
     nativeImage: { createEmpty: () => ({}) },
     dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [appPath] }) },
@@ -223,6 +224,20 @@ test('TC-38, TC-40: có job thì không cài, tunnel vẫn chạy; chạy từ m
   assert.deepStrictEqual(dev.handlers['sbok:snapshot']().update, { current, status: 'source' });
   assert.deepStrictEqual(dev.order, []);
   dev.done();
+});
+
+test('FEAT-044 TC-35, TC-36: bấm Thoát ở khay thì tắt cloudflared; chế độ local không lỗi', async () => {
+  const exit = (m) => m.seen.menu.find((i) => i.label === 'Thoát').click();
+  const m = await startMain({ settings: saved });
+  m.events['before-quit'](); // File > Exit: cửa sổ chỉ ẩn, app còn chạy
+  assert.deepStrictEqual(m.order, ['tunnel start']);
+  exit(m);
+  assert.deepStrictEqual(m.order, ['tunnel start', 'tunnel stop']);
+  m.done();
+  const local = await startMain();
+  exit(local);
+  assert.deepStrictEqual(local.order, []);
+  local.done();
 });
 
 test('TC-21: cấu hình lưu trong lúc cài môi trường không bị ghi đè', async () => {
