@@ -19,6 +19,7 @@ function tokenOk(expected, actual) {
 function createJobQueue({ isReady, runJob, log }) {
   const queue = [];
   let busy = false;
+  let current = null;
 
   function enqueue(job) {
     queue.push(job);
@@ -31,7 +32,9 @@ function createJobQueue({ isReady, runJob, log }) {
     busy = true;
     while (queue.length && isReady()) {
       const job = queue.shift();
+      current = job;
       await runJob(job).catch((err) => log(`Job ${job.taskId} lỗi: ${err.message}`));
+      current = null;
     }
     busy = false;
   }
@@ -45,6 +48,8 @@ function createJobQueue({ isReady, runJob, log }) {
      * đang chờ môi trường: đã lưu trong job.json, mở lại app là nạp lại.
      */
     isBusy: () => busy || queue.some((job) => !job.resume),
+    /** FEAT-048: job đang chạy (null nếu không có) và các job đang chờ, mỗi job { taskId, fileName? }. */
+    snapshot: () => ({ running: current, waiting: [...queue] }),
   };
 }
 
@@ -55,7 +60,7 @@ function createJobQueue({ isReady, runJob, log }) {
  * `onQueued(job, position)`: sau 202 báo backend QUEUED (916-dev); lỗi bỏ qua, job vẫn vào hàng đợi.
  */
 function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUpload = () => {}, log = console.log }) {
-  const { enqueue, drain, isBusy, nextPosition } = createJobQueue({ isReady, runJob, log });
+  const { enqueue, drain, isBusy, nextPosition, snapshot } = createJobQueue({ isReady, runJob, log });
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -132,8 +137,8 @@ function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUploa
     },
     enqueue,
     drain,
-    isBusy,
+    isBusy, snapshot,
   };
 }
 
-module.exports = { createJobServer, tokenOk };
+module.exports = { TASK_ID, createJobServer, tokenOk };

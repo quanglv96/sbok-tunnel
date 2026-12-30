@@ -7,6 +7,7 @@ const path = require('path');
 const RETRY_DELAYS_MIN = [1, 5, 15];
 const MAX_RETRIES = RETRY_DELAYS_MIN.length;
 const JOB_FILE = 'job.json';
+const BOOK_FILE = 'book.json';
 
 /** Lỗi ở giai đoạn TTS (chương lỗi, Python thoát): được đọc tiếp. Lỗi khác (trích chữ, cấu hình, vi phạm) thì không. */
 class TtsError extends Error {}
@@ -37,16 +38,31 @@ function readJob(jobsDir, taskId) {
   }
 }
 
+/** Các job dở cần nạp lại lúc khởi động: file hỏng → log, bỏ qua; tạm dừng (FEAT-048) → chờ bấm "Chạy tiếp". */
+function unfinishedJobs(jobsDir, log) {
+  if (!fs.existsSync(jobsDir)) return [];
+  const jobs = [];
+  for (const taskId of fs.readdirSync(jobsDir)) {
+    if (!fs.existsSync(jobFile(jobsDir, taskId))) continue;
+    const state = readJob(jobsDir, taskId);
+    if (!state) log(`Đọc tiếp: bỏ qua ${taskId}, job.json hỏng`);
+    else if (!state.paused) jobs.push(state);
+  }
+  return jobs;
+}
+
 /**
  * Hẹn giờ đọc tiếp. Tới giờ → `enqueue({ taskId, resume: true })` (cùng hàng đợi của jobServer, một job TTS một lúc).
  * `load()` lúc khởi động: nạp lại mọi `job.json` (đúng giờ hẹn, không hẹn thì chạy ngay); file hỏng → log, bỏ qua.
+ * `isActive(taskId)`: job đang chạy hoặc đang nằm trong hàng đợi (FEAT-048).
  */
-function createRetryQueue({ jobsDir, enqueue, log = console.log, now = Date.now, setTimer = setTimeout }) {
+function createRetryQueue({ jobsDir, enqueue, isActive, log = console.log, now = Date.now, setTimer = setTimeout }) {
   const timers = new Map();
 
   function schedule(state) {
     clearTimeout(timers.get(state.taskId));
-    const delay = Math.max(0, Date.parse(state.nextRetryAt) - now());
+    // không có giờ hẹn = app tắt khi job đang đọc: đọc tiếp ngay (job.json chỉ bị xoá khi job kết thúc)
+    const delay = Math.max(0, (Date.parse(state.nextRetryAt) || 0) - now());
     timers.set(state.taskId, setTimer(() => {
       timers.delete(state.taskId);
       enqueue({ taskId: state.taskId, resume: true });
@@ -54,29 +70,10 @@ function createRetryQueue({ jobsDir, enqueue, log = console.log, now = Date.now,
   }
 
   function load() {
-    let names = [];
-    try {
-      names = fs.readdirSync(jobsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
-    } catch {
-      return 0;
-    }
-    let count = 0;
-    for (const taskId of names) {
-      if (!fs.existsSync(jobFile(jobsDir, taskId))) continue;
-      const state = readJob(jobsDir, taskId);
-      if (!state) {
-        log(`Đọc tiếp: bỏ qua ${taskId}, job.json hỏng`);
-        continue;
-      }
-      // không có giờ hẹn = app tắt khi job đang đọc: đọc tiếp ngay (job.json chỉ bị xoá khi job kết thúc)
-      if (!state.nextRetryAt || Number.isNaN(Date.parse(state.nextRetryAt))) {
-        state.nextRetryAt = new Date(now()).toISOString();
-      }
-      schedule(state);
-      count++;
-    }
-    if (count) log(`Đọc tiếp: nạp lại ${count} job đang hẹn`);
-    return count;
+    const jobs = unfinishedJobs(jobsDir, log);
+    jobs.forEach(schedule);
+    if (jobs.length) log(`Đọc tiếp: nạp lại ${jobs.length} job đang hẹn`);
+    return jobs.length;
   }
 
   /** BR-22: huỷ hẹn đọc tiếp và xoá `job.json` (giữ MP3 + txt). */
@@ -86,7 +83,38 @@ function createRetryQueue({ jobsDir, enqueue, log = console.log, now = Date.now,
     removeJob(jobsDir, taskId);
   }
 
-  return { schedule, load, cancel };
+  /** FEAT-048: bấm "Chạy tiếp": bỏ hẹn giờ, trả lại đủ lượt tự thử, vào hàng đợi ngay. */
+  function resumeNow(taskId) {
+    if (isActive(taskId)) return { ok: false, error: 'Sách này đang chạy hoặc đang chờ' };
+    const state = readJob(jobsDir, taskId);
+    if (!state) return { ok: false, error: 'Không còn thông tin job để chạy tiếp' };
+    Object.assign(state, { paused: false, attempt: 0, nextRetryAt: null });
+    if (state.splitAttempt) state.splitAttempt = 0;
+    saveJob(jobsDir, state);
+    clearTimeout(timers.get(taskId));
+    timers.delete(taskId);
+    log(`Task ${taskId}: bấm "Chạy tiếp"`);
+    enqueue({ taskId, resume: true });
+    return { ok: true };
+  }
+
+  return { schedule, load, cancel, resumeNow };
+}
+
+/** FEAT-048: job kết thúc (`status` DONE | STOPPED): lưu tên và số chương vào `book.json` rồi xoá `job.json`. */
+function closeJob(jobsDir, taskId, status, lastError = null) {
+  const state = readJob(jobsDir, taskId);
+  if (state) {
+    const book = {
+      title: state.bookTitle, done: Object.keys(state.done || {}).length, total: state.chapters.length, status, lastError,
+    };
+    try {
+      fs.writeFileSync(path.join(jobsDir, taskId, BOOK_FILE), JSON.stringify(book), 'utf8');
+    } catch {
+      // chỉ mất tên hiển thị, không được làm hỏng job đã kết thúc
+    }
+  }
+  removeJob(jobsDir, taskId);
 }
 
 /** Xoá `job.json` của task (txt chương giữ lâu dài, BR-16 v13). */
@@ -94,4 +122,6 @@ function removeJob(jobsDir, taskId) {
   fs.rmSync(jobFile(jobsDir, taskId), { force: true });
 }
 
-module.exports = { MAX_RETRIES, RETRY_DELAYS_MIN, TtsError, createRetryQueue, nextRetry, readJob, removeJob, saveJob };
+module.exports = {
+  BOOK_FILE, JOB_FILE, MAX_RETRIES, RETRY_DELAYS_MIN, TtsError, closeJob, createRetryQueue, nextRetry, readJob, removeJob, saveJob,
+};

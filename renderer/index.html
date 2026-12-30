@@ -21,7 +21,7 @@
     .tabs { display: flex; gap: 4px; margin-bottom: 12px; } .tab.active { background: #2563eb; }
     /* LOGIC-01: ô Log giãn theo chiều cao cửa sổ (bỏ 260px cố định) */
     #tab-activity:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-    #tab-config:not([hidden]), #tab-connect:not([hidden]) { flex: 1; min-height: 0; overflow: auto; }
+    #tab-books:not([hidden]), #tab-config:not([hidden]), #tab-connect:not([hidden]) { flex: 1; min-height: 0; overflow: auto; }
     input[type=checkbox] { width: auto; vertical-align: middle; } #envForm .field > input { width: 320px; }
     .log-card { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-bottom: 0; }
     pre { background: #020617; padding: 8px; flex: 1; min-height: 120px; overflow: auto; font-size: 12px; margin: 0; }
@@ -33,6 +33,7 @@
   <!-- FEAT-007 (AC-13): 2 tab, chỉ đổi bố cục; id phần tử giữ nguyên -->
   <div class="tabs">
     <button class="tab active" data-tab="tab-activity">Hoạt động</button>
+    <button class="tab" data-tab="tab-books">Sách &amp; job</button>
     <button class="tab" data-tab="tab-config">Cấu hình &amp; môi trường</button>
     <button class="tab" data-tab="tab-connect">Kết nối &amp; khởi động</button>
   </div>
@@ -50,6 +51,19 @@
   <div class="card log-card">
     <h3>Log</h3>
     <pre id="log"></pre>
+  </div>
+  </section>
+
+  <!-- FEAT-048 -->
+  <section id="tab-books" hidden>
+  <div class="card">
+    <h3>Sách &amp; job</h3>
+    <div id="booksMsg" class="muted"></div>
+    <div id="booksEmpty">Chưa có sách nào</div>
+    <table id="booksTable" hidden>
+      <thead class="muted"><tr><td>Tên sách</td><td>Trạng thái</td><td>Chương</td><td>Lỗi gần nhất</td><td></td></tr></thead>
+      <tbody id="books"></tbody>
+    </table>
   </div>
   </section>
 
@@ -147,6 +161,7 @@
         el(t.dataset.tab).hidden = t !== b;
       });
       el('log').scrollTop = el('log').scrollHeight; // log đến khi bị ẩn: cuộn xuống dòng mới nhất
+      loadBooks();
     }));
     let snapshot = { ready: false, busy: false };
     function render(s) {
@@ -216,6 +231,45 @@
       pre.textContent += line + '\n';
       pre.scrollTop = pre.scrollHeight;
     }
+
+    // ---- Sách & job (FEAT-048) ----
+    const BOOK_STATUS = {
+      RUNNING: ['Đang chạy', 'warn'], WAITING: ['Đang chờ', 'warn'], RETRY: ['Chờ thử lại lúc ', 'warn'],
+      PAUSED: ['Tạm dừng do lỗi', 'bad'], STOPPED: ['Đã dừng', ''], DONE: ['Xong', 'ok'],
+    };
+    function renderBooks(books) {
+      el('booksEmpty').hidden = books.length > 0;
+      el('booksTable').hidden = books.length === 0;
+      el('books').replaceChildren(...books.map((b) => {
+        const tr = document.createElement('tr');
+        const [label, cls] = BOOK_STATUS[b.status];
+        const time = b.nextRetryAt
+          ? new Date(b.nextRetryAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
+        for (const [text, className] of [[b.title || b.taskId, ''], [label + time, cls],
+          [b.total ? `${b.done}/${b.total}` : '-', ''], [b.lastError || '', 'muted']]) {
+          tr.appendChild(Object.assign(document.createElement('td'), { textContent: text, className }));
+        }
+        const action = document.createElement('td');
+        if (b.canResume) {
+          const button = Object.assign(document.createElement('button'), { textContent: 'Chạy tiếp' });
+          button.onclick = () => resumeBook(b.taskId, button);
+          action.appendChild(button);
+        }
+        tr.appendChild(action);
+        return tr;
+      }));
+    }
+    async function loadBooks() {
+      if (!el('tab-books').hidden) renderBooks(await window.sbok.books.list());
+    }
+    async function resumeBook(taskId, button) {
+      button.disabled = true;
+      const r = await window.sbok.books.resume(taskId).catch((err) => ({ ok: false, error: err.message }));
+      el('booksMsg').textContent = r.ok ? 'Đã đưa vào hàng đợi' : r.error;
+      el('booksMsg').className = r.ok ? 'ok' : 'bad';
+      await loadBooks();
+    }
+    setInterval(loadBooks, 5000);
 
     // ---- Cấu hình đọc (#208) ----
     const FIELDS = ['speed', 'pauseMs', 'model', 'voice', 'bitrate'];
@@ -359,7 +413,7 @@
 
     window.sbok.snapshot().then((s) => { render(s); s.logs.forEach(append); });
     loadSplit();
-    window.sbok.onState(render);
+    window.sbok.onState((s) => { render(s); loadBooks(); });
     window.sbok.onLog(append);
     loadTts();
     el('recheck').addEventListener('click', () => window.sbok.recheck());

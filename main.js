@@ -8,7 +8,8 @@ const { startupCheck } = require('./src/startupCheck');
 const { SPLIT_MODES, readSettings, resolveSplit, validateSplit, writeSettings } = require('./src/settings');
 const { ensureRuntime } = require('./src/runtimeSetup');
 const { createTunnelManager } = require('./src/tunnelManager');
-const { createJobServer } = require('./src/jobServer');
+const { TASK_ID, createJobServer } = require('./src/jobServer');
+const { listBooks } = require('./src/library');
 const { createBackendClient, backendBootLines } = require('./src/backendClient');
 const { createR2Uploader } = require('./src/r2Uploader');
 const { processJob, uploadChapter } = require('./src/pipeline');
@@ -35,6 +36,7 @@ const state = {
 };
 let preparing = null;
 let jobServer = null;
+let retry = null;
 let tunnel = null;
 let win = null;
 let tray = null;
@@ -170,6 +172,12 @@ function createWindow() {
   });
 }
 
+/** FEAT-048: sách đang chạy hoặc đang nằm trong hàng đợi. */
+function isActive(taskId) {
+  const { running, waiting } = jobServer.snapshot();
+  return [running, ...waiting].some((job) => job && job.taskId === taskId);
+}
+
 async function boot() {
   log(envFile ? `Đã nạp env từ ${envFile}` : 'Không thấy file .env: chỉ dùng biến môi trường của tiến trình');
   const file = settingsFile();
@@ -184,7 +192,7 @@ async function boot() {
   for (const line of backendBootLines(config)) log(line);
   const backend = createBackendClient(config, { log });
   const uploader = createR2Uploader(config.r2, { log });
-  const retry = createRetryQueue({ jobsDir: config.jobsDir, enqueue: (job) => jobServer.enqueue(job), log });
+  retry = createRetryQueue({ jobsDir: config.jobsDir, enqueue: (job) => jobServer.enqueue(job), isActive, log });
   jobServer = createJobServer(config, {
     isReady: () => state.ready,
     // BR-17: job mới chụp cấu hình đọc hiện hành; lượt đọc tiếp dùng cấu hình đã chụp trong job.json
@@ -274,6 +282,13 @@ if (!app.requestSingleInstanceLock()) {
         log(`[split] Đã lưu chế độ tách chương "${checked.value.mode || 'tự động'}", model ${checked.value.model}`);
       }
       return checked;
+    });
+    // FEAT-048: tab "Sách & job"
+    ipcMain.handle('books:list', () => (jobServer
+      ? listBooks({ jobsDir: config.jobsDir, cacheDir: config.cacheDir, snapshot: jobServer.snapshot() }) : []));
+    ipcMain.handle('books:resume', (_e, taskId) => {
+      if (!jobServer) return { ok: false, error: 'App chưa khởi động xong' };
+      return TASK_ID.test(taskId) ? retry.resumeNow(taskId) : { ok: false, error: 'Mã sách không hợp lệ' };
     });
     // FEAT-041: cấu hình kết nối, khởi động lại, tự mở cùng Windows
     ipcMain.handle('env:get', () => envController.get());

@@ -16,6 +16,10 @@ contextBridge.exposeInMainWorld('sbok', {
     get: () => ipcRenderer.invoke('split:get'),
     save: (input) => ipcRenderer.invoke('split:save', input),
   },
+  books: {
+    list: () => ipcRenderer.invoke('books:list'),
+    resume: (taskId) => ipcRenderer.invoke('books:resume', taskId),
+  },
   env: {
     get: () => ipcRenderer.invoke('env:get'),
     save: (input) => ipcRenderer.invoke('env:save', input),

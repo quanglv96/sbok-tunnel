@@ -139,7 +139,7 @@ test('TC-85: gửi chapter-done lỗi → job chạy tiếp, gửi lại trướ
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('TC-86/TC-77: chương 2 lỗi → RETRYING 1/5/15 phút, chỉ đọc chương còn lại, cấu hình đã chụp, hết lượt → failed', async () => {
+test('TC-86/TC-77: chương 2 lỗi → RETRYING 1/5/15 phút, chỉ đọc chương còn lại, cấu hình đã chụp; FEAT-048 AC-4: hết lượt → tạm dừng', async () => {
   const { dir, pdfPath, config } = tmpJob();
   const b = fakeBackend();
   const tts = fakeTts((callNo) => (callNo === 1 ? 1 : 0)); // lần 1 lỗi ở chương 2, các lần sau lỗi ngay chương đầu
@@ -164,12 +164,56 @@ test('TC-86/TC-77: chương 2 lỗi → RETRYING 1/5/15 phút, chỉ đọc chư
   }
   scheduled = await run({ taskId: 't5', resume: true }, { config, backend: b.api, deps });
   assert.strictEqual(scheduled.length, 0);
-  assert.match(b.failed, /3 lần/);
+  assert.strictEqual(b.failed, null, 'không báo web thất bại');
+  assert.strictEqual(b.progress.at(-1), 'RETRYING|Tạm dừng do lỗi, chờ chạy tiếp');
   assert.strictEqual(b.completed, 0);
-  // TC-136: hết lượt đọc tiếp (FAILED) vẫn giữ txt, chỉ xoá job.json
-  assert.ok(!fs.existsSync(path.join(config.jobsDir, 't5', 'job.json')));
+  const paused = readJob(config.jobsDir, 't5');
+  assert.deepStrictEqual([paused.paused, paused.nextRetryAt, paused.lastError, Object.keys(paused.done)],
+    [true, null, 'TTS thoát mã 1', ['1']]);
   assert.ok(fs.existsSync(path.join(config.jobsDir, 't5', `${chap(3)}.txt`)));
   assert.ok(fs.existsSync(path.join(config.cacheDir, 't5', `${chap(1)}.mp3`)), 'chương đã xong vẫn giữ');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('FEAT-048 AC-4: lỗi bất ngờ sau khi tách chương (web mất mạng lúc chốt) → tạm dừng, chạy lại chỉ chốt, không đọc lại',
+  async () => {
+    const { dir, pdfPath, config } = tmpJob();
+    const b = fakeBackend();
+    const { complete, progress } = b.api;
+    b.api.complete = async () => { throw new Error('mất mạng'); };
+    b.api.progress = async (...a) => { await progress(...a); if (a[1] === 'RETRYING') throw new Error('mất mạng'); };
+    const tts = fakeTts();
+    const deps = { runScan: async () => null, extractText: async () => ({ text: THREE, title: 'Sách', author: null }),
+      synthesizeBatch: tts.fn };
+    const scheduled = await run({ taskId: 't9', pdfPath, fileName: 'a.pdf' }, { config, backend: b.api, deps });
+    assert.deepStrictEqual([scheduled.length, b.failed], [0, null]);
+    assert.strictEqual(readJob(config.jobsDir, 't9').paused, true, 'web mất mạng thì job vẫn tạm dừng');
+
+    b.api.complete = complete;
+    await run({ taskId: 't9', resume: true }, { config, backend: b.api, deps });
+    assert.deepStrictEqual([b.completed, tts.calls.length], [1, 1]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+test('FEAT-048 AC-12: đọc xong lưu tên, đủ số chương; web từ chối job thì lưu STOPPED và không đè sách đã xong', async () => {
+  const { dir, pdfPath, config } = tmpJob();
+  const b = fakeBackend();
+  const deps = { runScan: async () => null, extractText: async () => ({ text: THREE, title: 'Sách', author: null }),
+    synthesizeBatch: fakeTts().fn };
+  const book = (id) => JSON.parse(fs.readFileSync(path.join(config.jobsDir, id, 'book.json'), 'utf8'));
+  await run({ taskId: 'xong', pdfPath, fileName: 'a.pdf' }, { config, backend: b.api, deps });
+  const done = { title: 'Sách', done: 3, total: 3, status: 'DONE', lastError: null };
+  assert.deepStrictEqual(book('xong'), done);
+
+  const rejected = async () => { throw Object.assign(new Error('HTTP 404'), { rejected: true, status: 404 }); };
+  await uploadChapter('xong', 1, { config, backend: { chapterUploaded: rejected }, uploader: { upload: async () => {} }, log: () => {} });
+  assert.deepStrictEqual(book('xong'), done);
+
+  fs.writeFileSync(pdfPath, '%PDF-1.7');
+  b.api.complete = rejected;
+  await run({ taskId: 'dung', pdfPath, fileName: 'a.pdf' }, { config, backend: b.api, deps });
+  assert.deepStrictEqual(book('dung'), { ...done, status: 'STOPPED', lastError: 'Web từ chối job (HTTP 404)' });
+  assert.strictEqual(readJob(config.jobsDir, 'dung'), null);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

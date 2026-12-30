@@ -158,7 +158,7 @@ test('AC-2: mode llm thành công → chương theo LLM, TTS + báo chương ch�
   assert.strictEqual(readJob(config.jobsDir, 't1'), null);
 });
 
-test('TC-10/TC-11/TC-13: lỗi 1, 2, 3 → hẹn 1/5/15 phút từ pages.json; lượt 3 lỗi → failed, báo admin 1 lần, '
+test('TC-10/TC-11/TC-13: lỗi 1, 2, 3 → hẹn 1/5/15 phút từ pages.json; FEAT-048 AC-5: lượt 3 lỗi → tạm dừng, báo admin 1 lần, '
   + 'không chạy heuristic', async () => {
   const err = () => new LlmSplitError('Gọi Ollama lỗi: connect ECONNREFUSED');
   const { out, ctx, job, resume, config, pdfPath, pagesJson } = setup({ splitResults: [err(), err(), err(), err()] });
@@ -179,7 +179,8 @@ test('TC-10/TC-11/TC-13: lỗi 1, 2, 3 → hẹn 1/5/15 phút từ pages.json; l
   await resume();
   assert.strictEqual(out.splitCalls.length, 4);
   assert.strictEqual(out.scheduled.length, 3);
-  assert.match(out.failed, /Tách chương lỗi, đã thử lại 3 lần/);
+  assert.strictEqual(out.failed, null);
+  assert.strictEqual(out.progress.at(-1), 'RETRYING|Tạm dừng do lỗi, chờ chạy tiếp');
   assert.deepStrictEqual(out.chapterDone, [], 'không chuyển sang heuristic');
   assert.strictEqual(out.completed, 0);
   assert.strictEqual(out.admin.length, 1);
@@ -189,8 +190,20 @@ test('TC-10/TC-11/TC-13: lỗi 1, 2, 3 → hẹn 1/5/15 phút từ pages.json; l
   assert.strictEqual(out.admin[0].bookTitle, 'Sách A');
   assert.match(out.admin[0].error, /ECONNREFUSED/);
   assert.ok(!('pages' in out.admin[0]) && !JSON.stringify(out.admin[0]).includes('Trang một'), 'không gửi nội dung sách');
+  assert.ok(fs.existsSync(pagesJson), 'giữ chữ đã trích để tách lại');
+  const paused = readJob(config.jobsDir, 't1');
+  assert.deepStrictEqual([paused.paused, paused.phase, paused.nextRetryAt], [true, 'split', null]);
+  assert.match(paused.lastError, /ECONNREFUSED/);
+});
+
+test('FEAT-048 AC-5: tách xong mà lưu chương lỗi → tạm dừng, giữ pages.json, chạy lại thì đọc tới xong', async () => {
+  const bad = [{ index: 1, title: 'Phần 1', text: null }]; // ghi txt ném lỗi trước khi job.json mới được lưu
+  const { out, ctx, job, resume, config, pagesJson } = setup({ splitResults: [bad, LLM_OK] });
+  await processJob(job, ctx);
+  assert.deepStrictEqual([out.failed, readJob(config.jobsDir, 't1').paused, fs.existsSync(pagesJson)], [null, true, true]);
+  await resume();
+  assert.strictEqual(out.completed, 1);
   assert.ok(!fs.existsSync(pagesJson));
-  assert.strictEqual(readJob(config.jobsDir, 't1'), null);
 });
 
 test('TC-67 (hồi quy job 9db42cbb): Ollama sập ở lượt đầu (ECONNRESET) → lượt thử lại khởi động lại Ollama '
@@ -229,7 +242,7 @@ test('TC-12: lỗi lần 1, lượt 2 thành công → chạy TTS, không báo a
   assert.strictEqual(readJob(config.jobsDir, 't1'), null);
 });
 
-test('TC-52: 40 trang, LLM trả 1 chương → hẹn thử lại 1 phút; lượt 3 vẫn 1 chương → failed + báo admin 1 lần', async () => {
+test('TC-52: 40 trang, LLM trả 1 chương → hẹn thử lại 1 phút; lượt 3 vẫn 1 chương → tạm dừng + báo admin 1 lần', async () => {
   const { splitWithLlm } = require('../src/extract/llmSplitter');
   const pages40 = Array.from({ length: 40 }, (_, i) => `Trang ${i + 1} nội dung.`);
   const one = (pages, opts) => splitWithLlm(pages, { ...opts,
@@ -243,7 +256,8 @@ test('TC-52: 40 trang, LLM trả 1 chương → hẹn thử lại 1 phút; lư�
   await resume();
   await resume();
   assert.strictEqual(out.splitCalls.length, 4);
-  assert.match(out.failed, /Tách chương lỗi, đã thử lại 3 lần/);
+  assert.strictEqual(out.failed, null);
+  assert.strictEqual(out.progress.at(-1), 'RETRYING|Tạm dừng do lỗi, chờ chạy tiếp');
   assert.deepStrictEqual(out.chapterDone, []);
   assert.strictEqual(out.admin.length, 1);
   assert.match(out.admin[0].error, /1 chương cho sách 40 trang/);
