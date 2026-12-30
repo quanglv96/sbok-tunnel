@@ -9,7 +9,8 @@ const { SPLIT_MODES, readSettings, resolveSplit, validateSplit, writeSettings } 
 const { ensureRuntime } = require('./src/runtimeSetup');
 const { createTunnelManager } = require('./src/tunnelManager');
 const { TASK_ID, createJobServer } = require('./src/jobServer');
-const { listBooks } = require('./src/library');
+const { createTitleCache, listBooks } = require('./src/library');
+const { createReviver } = require('./src/revive');
 const { createBackendClient, backendBootLines } = require('./src/backendClient');
 const { createR2Uploader } = require('./src/r2Uploader');
 const { processJob, uploadChapter } = require('./src/pipeline');
@@ -37,6 +38,8 @@ const state = {
 let preparing = null;
 let jobServer = null;
 let retry = null;
+let resumeBook = null;
+let withTitles = null;
 let tunnel = null;
 let win = null;
 let tray = null;
@@ -178,6 +181,16 @@ function isActive(taskId) {
   return [running, ...waiting].some((job) => job && job.taskId === taskId);
 }
 
+/** Hẹn giờ đọc tiếp và phần sau tab "Sách & job" (FEAT-048): nút "Chạy tiếp", tên sách lấy từ web. */
+function setupBooks(backend) {
+  retry = createRetryQueue({ jobsDir: config.jobsDir, enqueue: (job) => jobServer.enqueue(job), isActive, log });
+  resumeBook = createReviver({
+    jobsDir: config.jobsDir, runtimeDir: path.join(state.dataDir, 'runtime'), backend, resumeNow: retry.resumeNow, isActive,
+    currentTts: () => resolveTts(readSettings(settingsFile()), process.env), log,
+  });
+  withTitles = createTitleCache(backend);
+}
+
 async function boot() {
   log(envFile ? `Đã nạp env từ ${envFile}` : 'Không thấy file .env: chỉ dùng biến môi trường của tiến trình');
   const file = settingsFile();
@@ -192,7 +205,7 @@ async function boot() {
   for (const line of backendBootLines(config)) log(line);
   const backend = createBackendClient(config, { log });
   const uploader = createR2Uploader(config.r2, { log });
-  retry = createRetryQueue({ jobsDir: config.jobsDir, enqueue: (job) => jobServer.enqueue(job), isActive, log });
+  setupBooks(backend);
   jobServer = createJobServer(config, {
     isReady: () => state.ready,
     // BR-17: job mới chụp cấu hình đọc hiện hành; lượt đọc tiếp dùng cấu hình đã chụp trong job.json
@@ -285,10 +298,10 @@ if (!app.requestSingleInstanceLock()) {
     });
     // FEAT-048: tab "Sách & job"
     ipcMain.handle('books:list', () => (jobServer
-      ? listBooks({ jobsDir: config.jobsDir, cacheDir: config.cacheDir, snapshot: jobServer.snapshot() }) : []));
+      ? withTitles(listBooks({ jobsDir: config.jobsDir, cacheDir: config.cacheDir, snapshot: jobServer.snapshot() })) : []));
     ipcMain.handle('books:resume', (_e, taskId) => {
       if (!jobServer) return { ok: false, error: 'App chưa khởi động xong' };
-      return TASK_ID.test(taskId) ? retry.resumeNow(taskId) : { ok: false, error: 'Mã sách không hợp lệ' };
+      return TASK_ID.test(taskId) ? resumeBook(taskId) : { ok: false, error: 'Mã sách không hợp lệ' };
     });
     // FEAT-041: cấu hình kết nối, khởi động lại, tự mở cùng Windows
     ipcMain.handle('env:get', () => envController.get());

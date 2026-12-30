@@ -4,6 +4,11 @@ const fs = require('fs');
 const path = require('path');
 const { TASK_ID } = require('./jobServer');
 const { BOOK_FILE, JOB_FILE, readJob } = require('./retryQueue');
+const { CHAPTER_TXT } = require('./revive');
+
+/** Số mã tối đa mỗi lần hỏi tên (giới hạn của sbok-service) và thời gian chờ sau khi hỏi lỗi. */
+const TITLES_MAX = 200;
+const TITLES_RETRY_MS = 60_000;
 
 /** Thứ tự hiện trên bảng: sách chưa xong lên trước. */
 const STATUS_ORDER = ['RUNNING', 'WAITING', 'RETRY', 'PAUSED', 'STOPPED', 'DONE'];
@@ -34,14 +39,15 @@ function readStored(taskId, jobsDir, cacheDir) {
       lastError: job.lastError, nextRetryAt: job.nextRetryAt, status: !job.paused && job.nextRetryAt ? 'RETRY' : 'PAUSED' };
   }
   const dir = path.join(jobsDir, taskId);
-  const book = readBook(dir);
-  if (book) return book;
-
   const files = listDir(dir);
+  const hasText = files.some((f) => CHAPTER_TXT.test(f));
+  const book = readBook(dir);
+  if (book) return { ...book, hasText };
+
   const total = files.filter((f) => f.endsWith('.txt')).length;
   const done = listDir(path.join(cacheDir, taskId)).filter((f) => f.endsWith('.mp3')).length;
   const finished = total > 0 && done >= total && !files.includes(JOB_FILE); // còn job.json ở đây = file hỏng
-  return { done, total, status: finished ? 'DONE' : 'STOPPED' };
+  return { done, total, hasText, status: finished ? 'DONE' : 'STOPPED' };
 }
 
 /**
@@ -65,9 +71,38 @@ function listBooks({ jobsDir, cacheDir, snapshot: { running, waiting } }) {
       done: stored.done,
       total: stored.total,
       lastError: stored.lastError || null,
-      canResume: status === 'RETRY' || status === 'PAUSED',
+      canResume: status === 'RETRY' || status === 'PAUSED' || (status === 'STOPPED' && stored.hasText),
     };
   }).sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status));
 }
 
-module.exports = { listBooks };
+/**
+ * FEAT-048 BUG-01: điền tên sách lấy từ web vào kết quả `listBooks`, không bắt bảng chờ: mã chưa biết được hỏi ở nền,
+ * lần làm mới sau sẽ có tên. Hỏi lỗi → chờ 1 phút; web không có tên → không hỏi lại tới khi mở lại app.
+ * `titles(taskIds)`: trả Promise [{ taskId, title }].
+ */
+function createTitleCache({ titles, now = Date.now }) {
+  const known = new Map();
+  let asking = false;
+  let retryAt = 0;
+
+  async function ask(ids) {
+    asking = true;
+    try {
+      const found = new Map((await titles(ids)).map(({ taskId, title }) => [taskId, title]));
+      ids.forEach((taskId) => known.set(taskId, found.get(taskId) || null));
+    } catch {
+      retryAt = now() + TITLES_RETRY_MS; // backendClient đã log lỗi
+    } finally {
+      asking = false;
+    }
+  }
+
+  return (books) => {
+    const unknown = books.filter((b) => !b.title && !known.has(b.taskId)).map((b) => b.taskId);
+    if (unknown.length && !asking && now() >= retryAt) void ask(unknown.slice(0, TITLES_MAX));
+    return books.map((b) => ({ ...b, title: b.title || known.get(b.taskId) || null }));
+  };
+}
+
+module.exports = { createTitleCache, listBooks };

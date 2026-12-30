@@ -28,14 +28,31 @@ const chapterOf = (detail) => {
   return m ? m[1] : null;
 };
 
+/** POST JSON, lỗi mạng hoặc 5xx thì thử lại; trả { status, text }. */
+async function send(url, path, body, { workerToken, fetchImpl, log }) {
+  return withRetry(async () => {
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Worker-Token': workerToken },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    // 4xx là trả lời cuối của backend (vd 507 QUOTA_FULL, 409 task đã kết thúc): không thử lại
+    if (res.status >= 500 && res.status !== 507) throw new Error(`backend HTTP ${res.status}`);
+    const text = typeof res.text !== 'function' ? '' : await res.text().catch(() => '');
+    return { status: res.status, text };
+  }, { attempts: 3, backoffMs: 2000, onError: (e, n) => log(`Callback ${path} lỗi lần ${n}: ${e.message}`) });
+}
+
 /** Gọi ngược sbok-service /internal/worker/* (token X-Worker-Token). */
 function createBackendClient({ backendUrl, workerToken }, { fetchImpl = fetch, log = console.log } = {}) {
   const lastProgress = new Map();
 
-  async function post(path, body) {
+  /** Trả { status, text }; 404/401/409 thì ném lỗi `rejected`. */
+  async function request(path, body) {
     const url = `${backendUrl}/internal/worker/${path}`;
     const started = Date.now();
-    const { status, text } = await send(url, path, body);
+    const { status, text } = await send(url, path, body, { workerToken, fetchImpl, log });
     const task = body.taskId ? ` task ${body.taskId}` : '';
     const line = `Callback ${path}${task} → HTTP ${status} (${Date.now() - started} ms)`;
     if (!ok(status)) {
@@ -46,7 +63,16 @@ function createBackendClient({ backendUrl, workerToken }, { fetchImpl = fetch, l
     if (REJECTED.has(status)) {
       throw Object.assign(new Error(`backend HTTP ${status} ở callback ${path}`), { rejected: true, status });
     }
-    return status;
+    return { status, text };
+  }
+
+  const post = async (path, body) => (await request(path, body)).status;
+
+  /** FEAT-048: gọi và đọc JSON trả về; không phải 2xx thì ném lỗi kèm `status`. */
+  async function postJson(path, body) {
+    const { status, text } = await request(path, body);
+    if (!ok(status)) throw Object.assign(new Error(`backend HTTP ${status} ở callback ${path}`), { status });
+    return JSON.parse(text);
   }
 
   /** progress 2xx chỉ log khi đổi stage hoặc sang chương mới. */
@@ -55,21 +81,6 @@ function createBackendClient({ backendUrl, workerToken }, { fetchImpl = fetch, l
     if (lastProgress.get(taskId) === key) return false;
     lastProgress.set(taskId, key);
     return true;
-  }
-
-  async function send(url, path, body) {
-    return withRetry(async () => {
-      const res = await fetchImpl(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Worker-Token': workerToken },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(10_000),
-      });
-      // 4xx là trả lời cuối của backend (vd 507 QUOTA_FULL, 409 task đã kết thúc): không thử lại
-      if (res.status >= 500 && res.status !== 507) throw new Error(`backend HTTP ${res.status}`);
-      const text = ok(res.status) || typeof res.text !== 'function' ? '' : await res.text().catch(() => '');
-      return { status: res.status, text };
-    }, { attempts: 3, backoffMs: 2000, onError: (e, n) => log(`Callback ${path} lỗi lần ${n}: ${e.message}`) });
   }
 
   return {
@@ -86,6 +97,10 @@ function createBackendClient({ backendUrl, workerToken }, { fetchImpl = fetch, l
     failed: (taskId, message) => post('failed', { taskId, message }),
     /** true nếu còn chỗ cho {@code bytes} trên R2 (BR-6). */
     quotaOk: async (bytes) => (await post('quota-check', { bytes })) === 204,
+    /** FEAT-048: mở lại sách đã dừng; trả { title, author, voice, doneChapters }. */
+    reopen: (taskId) => postJson('reopen', { taskId }),
+    /** FEAT-048: tên sách theo mã (1–200 mã mỗi lần); trả [{ taskId, title }]. */
+    titles: (taskIds) => postJson('titles', { taskIds }),
   };
 }
 

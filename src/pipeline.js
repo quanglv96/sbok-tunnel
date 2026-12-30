@@ -544,4 +544,4 @@ async function doUpload(taskId, index, { config, backend, uploader, log = consol
   log(`Đẩy chương ${taskId}/${index} lên R2 xong (${Date.now() - t0} ms)`);
 }
 
-module.exports = { chapterFileName, processJob, progressText, spokenText, uploadChapter };
+module.exports = { chapterFileName, errText, processJob, progressText, spokenText, uploadChapter };

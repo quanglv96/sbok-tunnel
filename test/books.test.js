@@ -147,6 +147,7 @@ test('AC-10, AC-11, AC-12, AC-13: mỗi sách đúng một trạng thái, chưa 
   files(jobsDir, 4, { 'job.json': '{hỏng', '001.txt': 'a' });
   files(cacheDir, 4, { '001.mp3': 'a' });
   files(jobsDir, 5, { 'book.json': book('STOPPED') });
+  files(jobsDir, 10, { 'book.json': book('STOPPED'), '001 - Mở đầu.txt': 'a' });
   saveJob(jobsDir, halfDone(id(6), { paused: true, lastError: 'TTS thoát mã 1' }));
   saveJob(jobsDir, halfDone(id(7), { nextRetryAt: '2026-12-30T01:00:00.000Z' }));
   saveJob(jobsDir, halfDone(id(8)));
@@ -160,9 +161,10 @@ test('AC-10, AC-11, AC-12, AC-13: mỗi sách đúng một trạng thái, chưa 
     [id(9), 'moi.pdf', 'WAITING', '0/0', false],
     [id(7), 'Sách A', 'RETRY', '1/2', true],
     [id(6), 'Sách A', 'PAUSED', '1/2', true],
-    [id(3), null, 'STOPPED', '1/2', false],
-    [id(4), null, 'STOPPED', '1/1', false],
-    [id(5), 'Sách B', 'STOPPED', '2/2', false],
+    [id(3), null, 'STOPPED', '1/2', true],
+    [id(4), null, 'STOPPED', '1/1', true],
+    [id(5), 'Sách B', 'STOPPED', '2/2', false], // không còn file chữ
+    [id(10), 'Sách B', 'STOPPED', '2/2', true],
     [id(1), 'Sách B', 'DONE', '2/2', false],
     [id(2), null, 'DONE', '2/2', false],
   ]);
