@@ -8,7 +8,7 @@ const { extractText } = require('./extract/pdfText');
 const { splitChapters } = require('./extract/chapterSplitter');
 const { splitWithLlm } = require('./extract/llmSplitter');
 const { isReady: ollamaReady, ensureRunning: ollamaEnsureRunning } = require('./ollama');
-const { notifyChapterSplitFailed } = require('./adminAlert');
+const { notifyChapterSplitFailed, notifyWorkerError } = require('./adminAlert');
 const { synthesizeBatch } = require('./tts/ttsRunner');
 const { validateTts } = require('./ttsSettings');
 const { MAX_RETRIES, TtsError, closeJob, nextRetry, readJob, removeJob, saveJob } = require('./retryQueue');
@@ -34,6 +34,15 @@ function errText(err) {
   return code && !msg.includes(code) ? `${msg} (${code})` : msg;
 }
 
+const FAILED = 'Xử lý sách thất bại';
+const STOPPED = 'Sách đã dừng vì web từ chối';
+const BLOCKED = 'File bị chặn vì không an toàn';
+
+/** FEAT-048: báo admin sách đã dừng; gọi sau khi đã lưu trạng thái và báo web, không bao giờ ném lỗi. */
+async function alertBook({ taskId, bookTitle }, title, err, { config, log = console.log, deps = {} }) {
+  await (deps.notifyWorker || notifyWorkerError)(config, { title, taskId, bookTitle, error: errText(err) }, { log });
+}
+
 /**
  * FEAT-048: giữ job ở trạng thái tạm dừng, chờ bấm "Chạy tiếp". Lưu trước, báo web sau: web mất mạng thì job vẫn
  * tạm dừng; web từ chối thì ném tiếp cho nơi gọi.
@@ -46,7 +55,10 @@ async function pauseJob(state, err, { config, backend, log = console.log }) {
     .catch((e) => { if (isRejected(e)) throw e; });
 }
 
-/** FEAT-048: web từ chối → dừng hẳn (false); lỗi khác → tạm dừng, không lưu được thì vẫn giữ `job.json` (true). */
+/**
+ * FEAT-048: web từ chối → dừng hẳn (false); lỗi khác → tạm dừng, không lưu được thì vẫn giữ `job.json` (true).
+ * Báo admin đúng một tin.
+ */
 async function pauseOrStop(state, err, ctx) {
   try {
     if (isRejected(err)) throw err;
@@ -54,10 +66,12 @@ async function pauseOrStop(state, err, ctx) {
   } catch (e) {
     if (isRejected(e)) {
       stopJob(state.taskId, e, ctx);
+      await alertBook(state, STOPPED, e, ctx);
       return false;
     }
     (ctx.log || console.log)(`Task ${state.taskId}: không lưu được trạng thái tạm dừng (${errText(e)}), giữ job.json`);
   }
+  await alertBook(state, 'Sách tạm dừng do lỗi', err, ctx);
   return true;
 }
 
@@ -194,24 +208,27 @@ async function processJob(job, ctx) {
   const textDir = path.join(config.jobsDir, taskId);
   let state;
   let splitState;
+  let violation;
+  let base = { taskId, bookTitle: fileName };
   const prefix = `Task ${taskId}`;
   try {
     await backend.progress(taskId, 'VERIFYING');
-    const violation = await timed(log, prefix, 'kiểm tra an toàn', () => scan(pdfPath), (v) => (v ? 'vi phạm' : 'qua'));
+    violation = await timed(log, prefix, 'kiểm tra an toàn', () => scan(pdfPath), (v) => (v ? 'vi phạm' : 'qua'));
     if (violation) {
       log(`Task ${taskId}: VI PHẠM ${violation}, huỷ xử lý`);
       await backend.violation(taskId, violation);
+      await alertBook(base, BLOCKED, violation, ctx);
       return;
     }
 
     await backend.progress(taskId, 'PARSING');
     const { text, title, author, pages } = await timed(log, prefix, 'trích chữ', () => extract(pdfPath),
       (r) => `${Array.isArray(r.pages) ? r.pages.length : '?'} trang, ${r.text.length} ký tự`);
-    const base = {
+    base = {
       taskId, fileName, bookTitle: (title || fileName.replace(/\.pdf$/i, '') || 'Không tên').slice(0, 500),
       author: author ? author.slice(0, 300) : null, tts: ctx.tts || null,
     };
-    if (await useLlm(ctx, prefix)) {
+    if (text.trim() && await useLlm(ctx, prefix)) { // PDF scan không có chữ: không gọi LLM
       // FEAT-007 (BR-6): lưu text từng trang trước khi PDF bị xoá để lượt thử lại tách được
       fs.mkdirSync(textDir, { recursive: true });
       fs.writeFileSync(pagesFile(config.jobsDir, taskId), JSON.stringify(pages || [text]), 'utf8');
@@ -224,12 +241,14 @@ async function processJob(job, ctx) {
   } catch (err) {
     if (isRejected(err)) {
       stopJob(taskId, err, ctx);
+      await alertBook(base, violation ? BLOCKED : STOPPED, violation || err, ctx);
       return;
     }
     log(`Task ${taskId}: lỗi ${err.message}`);
     await backend.failed(taskId, 'Xử lý thất bại').catch(() => {});
     removeJob(config.jobsDir, taskId); // BR-16 v13 (TC-144): giữ txt đã ghi, chỉ bỏ job.json để không đọc tiếp
     fs.rmSync(pagesFile(config.jobsDir, taskId), { force: true });
+    await alertBook(base, violation ? BLOCKED : FAILED, violation || err, ctx);
     return;
   } finally {
     fs.rmSync(pdfPath, { force: true });
@@ -253,7 +272,9 @@ async function prepareChapters(base, chapters, chars, ctx) {
   // BR-16/BR-18: cấu hình đọc sai -> lỗi ngay, không đọc tiếp
   const checked = base.tts ? validateTts(base.tts, null) : { ok: true };
   if (!checked.ok) {
-    await backend.failed(taskId, `Cấu hình đọc không hợp lệ: ${Object.values(checked.errors).join('; ')}`);
+    const reason = `Cấu hình đọc không hợp lệ: ${Object.values(checked.errors).join('; ')}`;
+    await backend.failed(taskId, reason);
+    await alertBook(base, FAILED, reason, ctx);
     return null;
   }
 
@@ -317,6 +338,7 @@ async function runLlmSplit(s, ctx) {
       await backend.failed(taskId, 'Xử lý thất bại');
       removeJob(config.jobsDir, taskId);
       fs.rmSync(pagesFile(config.jobsDir, taskId), { force: true });
+      await alertBook(s, FAILED, 'Không đọc được chữ đã trích (pages.json), không tách chương được', ctx);
       return;
     }
     const attempt = s.splitAttempt ? `thử lại lần ${s.splitAttempt}/${MAX_RETRIES}` : 'lần đầu';
@@ -487,7 +509,7 @@ async function runTts(state, ctx) {
   } catch (err) {
     await Promise.all(sends);
     if (isRejected(err) || stopped) {
-      stopJob(taskId, stopped || err, ctx);
+      await pauseOrStop(state, stopped || err, ctx);
       return;
     }
     const next = err instanceof TtsError ? nextRetry(state.attempt) : null;
@@ -503,7 +525,7 @@ async function runTts(state, ctx) {
         ctx.scheduleRetry(state);
         return;
       }
-      await pauseJob(state, err, ctx);
+      await pauseOrStop(state, err, ctx);
     } catch (e) {
       await pauseOrStop(state, e, ctx);
     }
@@ -519,7 +541,10 @@ async function uploadChapter(taskId, index, ctx) {
     await doUpload(taskId, index, ctx);
   } catch (err) {
     if (!isRejected(err)) throw err;
+    const state = readJob(ctx.config.jobsDir, taskId); // đọc trước stopJob vì nó xoá job.json
     stopJob(taskId, err, ctx);
+    // sách đang chạy thì runTts tự báo; sách đã xong không còn job.json
+    if (state && (state.paused || state.nextRetryAt)) await alertBook(state, STOPPED, err, ctx);
   }
 }
 

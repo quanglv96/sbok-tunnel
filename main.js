@@ -8,6 +8,8 @@ const { startupCheck } = require('./src/startupCheck');
 const { SPLIT_MODES, readSettings, resolveSplit, validateSplit, writeSettings } = require('./src/settings');
 const { ensureRuntime } = require('./src/runtimeSetup');
 const { createTunnelManager } = require('./src/tunnelManager');
+const { notifyWorkerError } = require('./src/adminAlert');
+const { createMachineAlerts } = require('./src/machineAlert');
 const { TASK_ID, createJobServer } = require('./src/jobServer');
 const { createTitleCache, listBooks } = require('./src/library');
 const { createReviver } = require('./src/revive');
@@ -74,6 +76,7 @@ const ttsController = createTtsController({
   log,
 });
 const envController = createEnvController({ settingsFile, safeStorage, log });
+const machineAlerts = createMachineAlerts({ notify: (alert) => notifyWorkerError(config, alert, { log }) });
 const updater = createUpdater({
   autoUpdater,
   packaged: app.isPackaged,
@@ -90,6 +93,7 @@ const updater = createUpdater({
   restart: relaunchApp,
   beforeInstall: () => {
     if (tunnel) tunnel.stop();
+    machineAlerts.stop();
     quitting = true; // không thì cửa sổ chỉ ẩn xuống tray, bộ cài không chạy được
   },
   onState: (u) => {
@@ -142,10 +146,12 @@ function prepare() {
     state.ready = result.ok && setupCheck.ok;
     state.setup = setupCheck.ok ? 'ok' : 'error';
     state.checks.forEach((c) => log(`[startup] ${c.ok ? 'OK ' : 'LỖI'} ${c.name}: ${c.detail}`));
+    machineAlerts.setup({ ready: state.ready, checks: state.checks });
   })().catch((err) => {
     state.ready = false;
     state.setup = 'error';
     log(`[setup] lỗi: ${err.message}`);
+    machineAlerts.setup({ ready: false, error: err.message });
   }).finally(() => {
     preparing = null;
     state.progress = null;
@@ -240,8 +246,9 @@ async function boot() {
   if (config.tunnelToken) {
     tunnel = createTunnelManager(config, {
       log,
-      onState: (s) => {
+      onState: (s, reason) => {
         state.tunnel = s;
+        machineAlerts.tunnel(s, reason);
         pushState();
       },
     });
@@ -255,6 +262,7 @@ async function boot() {
 /** Dừng cloudflared trước (không thì nó giữ cổng metrics và token cũ), rồi mở lại app ở cửa sổ bình thường. */
 function relaunchApp() {
   if (tunnel) tunnel.stop();
+  machineAlerts.stop();
   quitting = true;
   app.relaunch({ args: process.argv.slice(1).filter((a) => a !== '--minimized') });
   app.exit(0);
@@ -332,5 +340,5 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('window-all-closed', (e) => e.preventDefault());
   // FEAT-044 BUG-01: chỉ khi thoát thật; menu File > Exit chỉ ẩn cửa sổ xuống tray nên tunnel phải chạy tiếp
-  app.on('before-quit', () => { if (quitting && tunnel) tunnel.stop(); });
+  app.on('before-quit', () => { if (quitting && tunnel) tunnel.stop(); if (quitting) machineAlerts.stop(); });
 }

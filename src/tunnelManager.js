@@ -78,7 +78,7 @@ function createTunnelManager(config, {
     if (stopped || restartTimer) return;
     const wait = backoffMs(attempt++);
     log(`Tunnel rớt: ${reason}; khởi động lại sau ${wait} ms`);
-    onState('RECONNECTING');
+    onState('RECONNECTING', reason);
     restartTimer = setTimeout(() => {
       restartTimer = null;
       launch();
