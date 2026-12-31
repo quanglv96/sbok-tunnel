@@ -158,7 +158,7 @@ test('BUG-009 TC-8: mở lại app khi môi trường chưa đạt → job đọ
   }
 });
 
-test('BUG-009 TC-9: môi trường bị kiểm lại giữa chừng → job sau chờ, PDF đang chờ vẫn tính là bận', async () => {
+test('BUG-009 TC-9: môi trường bị kiểm lại giữa chừng → job sau chờ, không tính là bận (BUG-012 T-17)', async () => {
   let ready = true;
   const runs = [];
   const server = createJobServer({}, {
@@ -173,7 +173,7 @@ test('BUG-009 TC-9: môi trường bị kiểm lại giữa chừng → job sau 
   server.enqueue({ taskId: 'b' });
   await tick();
   assert.deepStrictEqual(runs, ['a']);
-  assert.strictEqual(server.isBusy(), true);
+  assert.strictEqual(server.isBusy(), false);
   ready = true;
   await server.drain();
   assert.deepStrictEqual(runs, ['a', 'b']);

@@ -135,9 +135,10 @@ test('TC-99: lỗi không phải rejected (400 trả về, 500/lỗi mạng ném
   assert.ok(!r.b.calls.includes('failed'));
   fs.rmSync(r.dir, { recursive: true, force: true });
 
-  // progress(VERIFYING) lỗi thường → failed như cũ
+  // BUG-012 AC-8: progress(VERIFYING) lỗi mạng → vẫn xử lý tới xong, không báo failed
   const r2 = await runCase((name, a) => (name === 'progress' && a[1] === 'VERIFYING' ? new Error('ECONNREFUSED') : undefined));
-  assert.ok(r2.b.calls.includes('failed'));
+  assert.ok(r2.b.calls.includes('complete'));
+  assert.ok(!r2.b.calls.includes('failed'));
   fs.rmSync(r2.dir, { recursive: true, force: true });
 });
 

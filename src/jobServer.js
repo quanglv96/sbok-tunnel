@@ -4,9 +4,9 @@ const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const { TASK_ID, removePending, savePending } = require('./pendingJobs');
 
 const MAX_PDF_BYTES = 50 * 1024 * 1024;
-const TASK_ID = /^[0-9a-f-]{36}$/;
 
 function tokenOk(expected, actual) {
   if (!expected || typeof actual !== 'string') return false;
@@ -50,14 +50,62 @@ function createJobQueue({ isReady, runJob, log }) {
     drain,
     remove,
     nextPosition: () => queue.length + 1,
-    /**
-     * #208: có job đang chạy hoặc đang chờ (chặn "Nghe thử", khởi động lại, cài bản mới). Không tính lượt đọc tiếp
-     * đang chờ môi trường: đã lưu trong job.json, mở lại app là nạp lại.
-     */
-    isBusy: () => busy || queue.some((job) => !job.resume),
+    /** #208: có job đang chạy (chặn "Nghe thử", khởi động lại, cài bản mới). Job chờ đã lưu trên máy, mở lại app là nạp lại. */
+    isBusy: () => busy,
     /** FEAT-048: job đang chạy (null nếu không có) và các job đang chờ, mỗi job { taskId, fileName? }. */
     snapshot: () => ({ running: current, waiting: [...queue] }),
   };
+}
+
+/**
+ * BUG-012: ghi PDF vào `.part`, đủ mới đổi tên thành `.pdf` và lưu file chờ. Trả Promise { status, size }:
+ * 202 đã lưu, 400 file rỗng/quá lớn/gửi dở, 500 không ghi được.
+ */
+function receivePdf(req, jobsDir, job, log) {
+  try {
+    fs.mkdirSync(jobsDir, { recursive: true });
+  } catch (err) {
+    log(`Task ${job.taskId}: không tạo được thư mục lưu sách: ${err.message}`);
+    req.resume(); // đọc bỏ file để web nhận được mã 500
+    return Promise.resolve({ status: 500, size: 0 });
+  }
+  const partPath = `${job.pdfPath}.part`;
+  const out = fs.createWriteStream(partPath);
+  let size = 0;
+  let writeError = null;
+  req.on('data', (chunk) => {
+    size += chunk.length;
+    if (size > MAX_PDF_BYTES) {
+      req.destroy();
+      out.destroy();
+    }
+  });
+  req.on('close', () => { if (!req.complete) out.destroy(); }); // web ngắt giữa chừng
+  req.pipe(out);
+  out.on('error', (err) => {
+    writeError = err;
+    req.resume(); // đọc bỏ phần còn lại để web nhận được mã 500
+  });
+
+  function save() {
+    try {
+      if (writeError) throw writeError;
+      if (!out.writableFinished || size === 0 || size > MAX_PDF_BYTES) {
+        fs.rmSync(partPath, { force: true });
+        return 400;
+      }
+      fs.renameSync(partPath, job.pdfPath);
+      savePending(jobsDir, job);
+      return 202;
+    } catch (err) {
+      log(`Task ${job.taskId}: không lưu được sách vào hàng chờ: ${err.message}`);
+      fs.rmSync(partPath, { force: true });
+      removePending(job.pdfPath);
+      return 500;
+    }
+  }
+  // 'close' chứ không phải 'finish': file đã đóng, ghi đủ hay dở đều đi qua đây
+  return new Promise((resolve) => { out.on('close', () => resolve({ status: save(), size })); });
 }
 
 /**
@@ -65,8 +113,11 @@ function createJobQueue({ isReady, runJob, log }) {
  * POST /chapters/upload?taskId=&index= yêu cầu đẩy MP3 chương lên R2 (BR-19, chạy ngoài hàng đợi TTS). Mọi request
  * cần X-Worker-Token. Job (kể cả lượt đọc tiếp – `enqueue`) chạy tuần tự (1 GPU/CPU cho TTS).
  * `onQueued(job, position)`: sau 202 báo backend QUEUED (916-dev); lỗi bỏ qua, job vẫn vào hàng đợi.
+ * `canAccept()`: có nhận file mới không (BUG-012: đang "Kiểm tra lại" vẫn nhận); `isReady()`: có chạy sách không.
  */
-function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUpload = () => {}, log = console.log }) {
+function createJobServer(config, {
+  isReady, canAccept = isReady, runJob, onQueued = () => {}, onUpload = () => {}, log = console.log,
+}) {
   const { enqueue, drain, remove, isBusy, nextPosition, snapshot } = createJobQueue({ isReady, runJob, log });
 
   const server = http.createServer((req, res) => {
@@ -84,7 +135,7 @@ function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUploa
       return;
     }
     if (req.method === 'GET' && route === '/health') {
-      res.writeHead(isReady() ? 200 : 503).end();
+      res.writeHead(canAccept() ? 200 : 503).end();
       return;
     }
     if (req.method === 'POST' && route === '/chapters/upload') {
@@ -104,32 +155,16 @@ function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUploa
       return;
     }
     const taskId = url.searchParams.get('taskId') || '';
-    if (!TASK_ID.test(taskId) || !isReady()) {
-      res.writeHead(isReady() ? 400 : 503).end();
+    if (!TASK_ID.test(taskId) || !canAccept()) {
+      res.writeHead(canAccept() ? 400 : 503).end();
       return;
     }
-    fs.mkdirSync(config.jobsDir, { recursive: true });
     const pdfPath = path.join(config.jobsDir, `${taskId}.pdf`);
-    const out = fs.createWriteStream(pdfPath);
-    let size = 0;
-    req.on('data', (chunk) => {
-      size += chunk.length;
-      if (size > MAX_PDF_BYTES) {
-        req.destroy();
-        out.destroy();
-        fs.rmSync(pdfPath, { force: true });
-      }
-    });
-    req.pipe(out);
-    out.on('finish', () => {
-      if (size === 0 || size > MAX_PDF_BYTES) {
-        fs.rmSync(pdfPath, { force: true });
-        res.writeHead(400).end();
-        return;
-      }
-      const job = { taskId, pdfPath, fileName: (url.searchParams.get('fileName') || 'book.pdf').slice(0, 255) };
+    const job = { taskId, pdfPath, fileName: (url.searchParams.get('fileName') || 'book.pdf').slice(0, 255) };
+    receivePdf(req, config.jobsDir, job, log).then(({ status, size }) => {
+      res.writeHead(status).end();
+      if (status !== 202) return;
       const position = nextPosition();
-      res.writeHead(202).end();
       log(`Nhận job ${taskId} (${size} B), hàng đợi ${position}`);
       // báo QUEUED xong mới cho chạy, để sự kiện không đến sau VERIFYING
       Promise.resolve().then(() => onQueued(job, position)).catch(() => {}).then(() => enqueue(job));

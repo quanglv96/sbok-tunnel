@@ -16,6 +16,7 @@ const { createReviver } = require('./src/revive');
 const { createBackendClient, backendBootLines } = require('./src/backendClient');
 const { createR2Uploader } = require('./src/r2Uploader');
 const { createPauser } = require('./src/pause');
+const { restorePending } = require('./src/pendingJobs');
 const { processJob, uploadChapter } = require('./src/pipeline');
 const { createRetryQueue } = require('./src/retryQueue');
 const { createTtsController, resolveTts } = require('./src/ttsSettings');
@@ -35,8 +36,9 @@ let config = null;
 // setup: checking | installing | ok | error (BR-15: đang kiểm/cài thì vàng, không nhận job)
 // progress: null | { step, steps, label, received, total } – thanh tiến độ tải/cài thư viện (#119)
 // busy: có job đang chạy (chặn "Nghe thử", #208)
+// accepting: có nhận sách mới không = kết quả lần kiểm gần nhất, giữ nguyên trong lúc "Kiểm tra lại" (BUG-012)
 const state = {
-  checks: [], ready: false, setup: 'checking', dataDir: '', tunnel: 'STOPPED', logs: [], progress: null, busy: false,
+  checks: [], ready: false, accepting: false, setup: 'checking', dataDir: '', tunnel: 'STOPPED', logs: [], progress: null, busy: false,
 };
 let preparing = null;
 let jobServer = null;
@@ -156,6 +158,7 @@ function prepare() {
     machineAlerts.setup({ ready: false, error: err.message });
   }).finally(() => {
     preparing = null;
+    state.accepting = state.ready;
     state.progress = null;
     pushState();
     jobServer.drain(); // BUG-009: chạy job đã chờ trong lúc kiểm/cài môi trường
@@ -203,6 +206,13 @@ function setupBooks(backend) {
   withTitles = createTitleCache(backend);
 }
 
+/** Mở lại app: nạp sách đang đọc dở trước, rồi tới các sách còn chờ (BUG-012). */
+function loadBooks(backend) {
+  retry.load();
+  restorePending({ jobsDir: config.jobsDir, enqueue: jobServer.enqueue, pause: pauser.pause, titles: backend.titles, log })
+    .catch((err) => log(`Hàng chờ: nạp lại lỗi: ${err.message}`));
+}
+
 async function boot() {
   log(envFile ? `Đã nạp env từ ${envFile}` : 'Không thấy file .env: chỉ dùng biến môi trường của tiến trình');
   const file = settingsFile();
@@ -219,7 +229,7 @@ async function boot() {
   const uploader = createR2Uploader(config.r2, { log });
   setupBooks(backend);
   jobServer = createJobServer(config, {
-    isReady: () => state.ready,
+    isReady: () => state.ready, canAccept: () => state.accepting,
     // BR-17: job mới chụp cấu hình đọc hiện hành; lượt đọc tiếp dùng cấu hình đã chụp trong job.json
     runJob: async (job) => {
       state.busy = true;
@@ -246,7 +256,7 @@ async function boot() {
   });
   await jobServer.listen();
   log(`Job server nghe ở 127.0.0.1:${config.port}`);
-  retry.load();
+  loadBooks(backend);
 
   if (config.tunnelToken) {
     tunnel = createTunnelManager(config, {

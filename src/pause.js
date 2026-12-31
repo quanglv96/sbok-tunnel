@@ -1,5 +1,6 @@
 'use strict';
 
+const { setPendingPaused } = require('./pendingJobs');
 const { pauseOrStop } = require('./pipeline');
 const { readJob, saveJob } = require('./retryQueue');
 
@@ -37,10 +38,12 @@ function createPauser(deps) {
     if (running?.taskId === taskId) {
       // ghi trước khi dừng: đóng app giữa chừng thì mở lại vẫn không tự chạy
       if (state) saveJob(config.jobsDir, { ...state, paused: true, lastError: null });
+      else setPendingPaused(config.jobsDir, taskId, true);
       controllerFor(taskId).abort();
       return { ok: true };
     }
     if (waiting.some((job) => job.taskId === taskId && !job.resume)) {
+      setPendingPaused(config.jobsDir, taskId, true);
       controllerFor(taskId).abort(); // chữ của sách còn trong PDF: tới lượt, pipeline lấy chữ rồi mới dừng
       return { ok: true };
     }
@@ -49,7 +52,9 @@ function createPauser(deps) {
 
   /** "Chạy tiếp" sách mới chưa tới lượt: bỏ lệnh tạm dừng. false = không phải trường hợp này. */
   function undo(taskId) {
-    return jobs.snapshot().waiting.some((job) => job.taskId === taskId) && isPausing(taskId) && release(taskId);
+    const undone = jobs.snapshot().waiting.some((job) => job.taskId === taskId) && isPausing(taskId) && release(taskId);
+    if (undone) setPendingPaused(config.jobsDir, taskId, false);
+    return undone;
   }
 
   return { signalFor, isPausing, release, pause, undo };

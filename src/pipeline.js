@@ -11,10 +11,15 @@ const { isReady: ollamaReady, ensureRunning: ollamaEnsureRunning } = require('./
 const { notifyChapterSplitFailed, notifyWorkerError } = require('./adminAlert');
 const { synthesizeBatch } = require('./tts/ttsRunner');
 const { validateTts } = require('./ttsSettings');
+const { removePending } = require('./pendingJobs');
 const { MAX_RETRIES, TtsError, closeJob, nextRetry, readJob, removeJob, saveJob } = require('./retryQueue');
 
 /** BR-22: backendClient ném lỗi có cờ `rejected` khi callback nhận 404/401/409. */
 const isRejected = (err) => Boolean(err && err.rejected);
+
+/** Báo tiến độ: web mất kết nối thì bỏ qua để xử lý tiếp (BUG-012), web từ chối thì ném tiếp cho nơi gọi. */
+const reportStage = (backend, taskId, stage, detail) =>
+  backend.progress(taskId, stage, detail).catch((e) => { if (isRejected(e)) throw e; });
 
 /** FEAT-050: người dùng đã bấm "Tạm dừng" sách này. */
 const isAborted = (ctx) => Boolean(ctx.signal?.aborted);
@@ -55,8 +60,7 @@ async function pauseJob(state, err, { config, backend, log = console.log }) {
   saveJob(config.jobsDir, state);
   log(`Task ${state.taskId}: ${err ? `tạm dừng do lỗi (${state.lastError}); sửa xong` : 'tạm dừng theo yêu cầu; muốn đọc tiếp thì'} `
     + 'bấm "Chạy tiếp" ở tab Sách & job');
-  await backend.progress(state.taskId, 'RETRYING', err ? 'Tạm dừng do lỗi, chờ chạy tiếp' : 'Đã tạm dừng, chờ chạy tiếp')
-    .catch((e) => { if (isRejected(e)) throw e; });
+  await reportStage(backend, state.taskId, 'RETRYING', err ? 'Tạm dừng do lỗi, chờ chạy tiếp' : 'Đã tạm dừng, chờ chạy tiếp');
 }
 
 /**
@@ -217,7 +221,7 @@ async function processJob(job, ctx) {
   let base = { taskId, bookTitle: fileName };
   const prefix = `Task ${taskId}`;
   try {
-    await backend.progress(taskId, 'VERIFYING');
+    await reportStage(backend, taskId, 'VERIFYING');
     violation = await timed(log, prefix, 'kiểm tra an toàn', () => scan(pdfPath), (v) => (v ? 'vi phạm' : 'qua'));
     if (violation) {
       log(`Task ${taskId}: VI PHẠM ${violation}, huỷ xử lý`);
@@ -226,7 +230,7 @@ async function processJob(job, ctx) {
       return;
     }
 
-    await backend.progress(taskId, 'PARSING');
+    await reportStage(backend, taskId, 'PARSING');
     const { text, title, author, pages } = await timed(log, prefix, 'trích chữ', () => extract(pdfPath),
       (r) => `${Array.isArray(r.pages) ? r.pages.length : '?'} trang, ${r.text.length} ký tự`);
     base = {
@@ -256,7 +260,7 @@ async function processJob(job, ctx) {
     await alertBook(base, violation ? BLOCKED : FAILED, violation || err, ctx);
     return;
   } finally {
-    fs.rmSync(pdfPath, { force: true });
+    removePending(pdfPath);
   }
   if (splitState) return runLlmSplit(splitState, ctx);
   if (state) await runTts(state, ctx);
