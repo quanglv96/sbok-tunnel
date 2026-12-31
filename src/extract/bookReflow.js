@@ -10,6 +10,8 @@ const SCRIPT = path.join(__dirname, '..', '..', 'python', 'book_reflow.py');
 const TIMEOUT_MS = 10 * 60_000;
 /** AC-7: chữ còn lại dưới tỉ lệ này so với cách trích cũ thì không dùng. */
 const MIN_KEPT = 0.8;
+/** AC-11: câu văn "Chương 1 sẽ giới thiệu…", không phải tiêu đề. Không thêm cờ `i`: khi đó \p{Ll} khớp cả chữ hoa. */
+const SENTENCE = /^\S+\s+\d+[ \t]+\p{Ll}/u;
 
 /** FEAT-052: chạy python/book_reflow.py ở chế độ chỉ thân bài. Trả { blocks, removed, warnings }; hỏng thì ném lỗi. */
 async function runReflow(pythonPath, pdfPath, execFn = execFile) {
@@ -47,9 +49,13 @@ function rejectReason(oldText, newText) {
   const size = (s) => s.normalize('NFC').replace(/\s/g, '').length;
   const kept = size(newText) / size(oldText);
   if (kept < MIN_KEPT) return `chỉ còn ${Math.floor(kept * 100)}% chữ`;
-  const before = splitChapters(oldText).length;
-  const after = splitChapters(newText).length;
-  return after < before ? `còn ${after} chương, cách cũ ${before} chương` : null;
+  const titles = (s) => splitChapters(s).map((c) => c.title).filter((t) => !SENTENCE.test(t));
+  const before = titles(oldText);
+  const after = titles(newText);
+  if (after.length >= before.length) return null;
+  const missing = before.map((t) => t.slice(0, 40)).filter((t) => !after.some((a) => a.startsWith(t))).slice(0, 3);
+  const names = missing.length ? `, thiếu: ${missing.join('; ')}` : '';
+  return `còn ${after.length} chương, cách cũ ${before.length} chương${names}`;
 }
 
 module.exports = { blocksToPages, rejectReason, runReflow };

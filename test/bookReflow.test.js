@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { blocksToPages, rejectReason, runReflow } = require('../src/extract/bookReflow');
+const { splitChapters } = require('../src/extract/chapterSplitter');
 const { processJob, spokenText } = require('../src/pipeline');
 
 /** execFile giả: ghi `json` vào file -o rồi gọi callback(err, stdout, stderr). */
@@ -62,6 +63,34 @@ test('AC-7: ngưỡng 80% chữ (không tính khoảng trắng, dấu tổ hợp
   const old = 'Chương 1\nMột hai ba.\nChương 2\nBốn năm sáu.';
   assert.strictEqual(rejectReason(old, old), null);
   assert.match(rejectReason(old, old.replace('\nChương 2', ' Chương 2')), /còn 1 chương, cách cũ 2 chương/);
+});
+
+/** BUG-01: mục lục + 9 chương (số viết bằng chữ), trong chương đầu có câu văn xuống dòng đúng chỗ "Chương 1 sẽ…". */
+const NUMS = ['MỘT', 'HAI', 'BA', 'BỐN', 'NĂM', 'SÁU', 'BẢY', 'TÁM', 'CHÍN'];
+const SAID = 'Chương 1 sẽ giới thiệu với các bạn về cuộc hành trình của chúng tôi, sơ lược';
+const BUG01_OLD = [
+  ...NUMS.map((n, i) => `CHƯƠNG ${n}: TIÊU ĐỀ ..... ${i + 10}`),
+  ...NUMS.map((n, i) => `CHƯƠNG ${n}\nNội dung của chương này.${i === 0 ? `\n${SAID}\nphương pháp nghiên cứu.` : ''}`),
+].join('\n');
+const BUG01_NEW = BUG01_OLD.replace(`\n${SAID}\n`, ` ${SAID} `);
+
+test('AC-11: câu văn "Chương 1 sẽ…" đứng đầu dòng không bị đếm là chương, nội dung đã sắp xếp được dùng', () => {
+  assert.strictEqual(splitChapters(BUG01_OLD).length, 11);
+  assert.strictEqual(splitChapters(BUG01_NEW).length, 10);
+  assert.strictEqual(rejectReason(BUG01_OLD, BUG01_NEW), null);
+});
+
+test('AC-7, AC-11: "Chương 1 Khởi đầu" và "Chương 2: đi tiếp" vẫn được đếm là chương', () => {
+  const old = 'Lời mở.\nChương 1 Khởi đầu\nMột hai ba.\nChương 2: đi tiếp\nBốn năm sáu.';
+  for (const title of ['Chương 1 Khởi đầu', 'Chương 2: đi tiếp']) {
+    assert.strictEqual(rejectReason(old, old.replace(`\n${title}`, ` ${title}`)),
+      `còn 2 chương, cách cũ 3 chương, thiếu: ${title}`);
+  }
+});
+
+test('AC-12: mất chương thật thì vẫn từ chối dù có câu văn, lý do nêu tên chương thiếu', () => {
+  assert.strictEqual(rejectReason(BUG01_OLD, BUG01_NEW.replace('\nCHƯƠNG BA\n', ' CHƯƠNG BA ')),
+    'còn 9 chương, cách cũ 10 chương, thiếu: CHƯƠNG BA');
 });
 
 /** Chạy processJob với chữ cũ `pages` và runReflow giả; trả text các chương đã ghi và log. */
