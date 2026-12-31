@@ -313,6 +313,7 @@ async function ensureRuntime({ dataDir, log = console.log, onProgress = () => {}
 
   // #129: model tải sẵn vào {dataDir}/runtime/hf lúc cài, job không gọi HF Hub. Kiểm offline trước, thiếu mới tải.
   if (pythonPath) {
+    await ensurePdfplumber({ pythonPath, env, run, step, progress, reqFile });
     const sModel = step('Model VieNeu-TTS');
     try {
       const prefetch = [TTS_SCRIPT, '--prefetch'];
@@ -337,6 +338,23 @@ async function ensureRuntime({ dataDir, log = console.log, onProgress = () => {}
   }
 
   return llm ? { pythonPath, ffmpegPath, llm, errors } : { pythonPath, ffmpegPath, errors };
+}
+
+/** FEAT-052 (AC-8): cài pdfplumber cho máy đã có VieNeu-TTS từ trước. Lỗi chỉ ghi log: sách vẫn đọc bằng chữ trích cách cũ. */
+async function ensurePdfplumber({ pythonPath, env, run, step, progress, reqFile }) {
+  const s = step('pdfplumber');
+  try {
+    if (!(await run(pythonPath, ['-c', 'import pdfplumber'], { env })).ok) {
+      progress(3, 'Cài thư viện đọc PDF (pdfplumber)');
+      await must(run(pythonPath, pipInstallArgs(reqFile), { env, timeout: 300_000 }), 'Cài pdfplumber');
+      await must(run(pythonPath, ['-c', 'import pdfplumber'], { env }), 'Đã cài nhưng không import được pdfplumber');
+      // R-1: gói kéo theo không được làm hỏng VieNeu-TTS (startupCheck cũng kiểm và báo đỏ)
+      await must(run(pythonPath, ['-c', TTS_IMPORT], { env }), 'VieNeu-TTS lỗi sau khi cài pdfplumber');
+    }
+    s.done('sẵn sàng');
+  } catch (err) {
+    s.fail(err);
+  }
 }
 
 /** FEAT-007 (BR-4): Ollama trong {dataDir}/runtime/ollama, model trong runtime/ollama-models. Đã có thì bỏ qua. */

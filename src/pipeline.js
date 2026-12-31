@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const { runScan } = require('./sandbox/scanWorker');
 const { extractText } = require('./extract/pdfText');
+const { blocksToPages, rejectReason, runReflow } = require('./extract/bookReflow');
 const { splitChapters } = require('./extract/chapterSplitter');
 const { splitWithLlm } = require('./extract/llmSplitter');
 const { isReady: ollamaReady, ensureRunning: ollamaEnsureRunning } = require('./ollama');
@@ -200,6 +201,23 @@ function chapterMp3(dir, index) {
   return path.join(dir, hit || `${index}.mp3`);
 }
 
+/** FEAT-052: thay `text`, `pages` bằng nội dung đã sắp xếp; lỗi hay mất nội dung thì giữ chữ trích cách cũ (AC-6, AC-7). */
+async function reflowBook(raw, pdfPath, prefix, { config, log = console.log, deps = {} }) {
+  if (!raw.text.trim() || !raw.pages) return raw;
+  try {
+    const book = await timed(log, prefix, 'sắp xếp nội dung', () => (deps.runReflow || runReflow)(config.pythonPath, pdfPath),
+      (r) => `${r.blocks.length} đoạn, bỏ ${r.removed.length} dòng`);
+    const pages = blocksToPages(book.blocks, raw.pages.length);
+    const text = pages.join('\n');
+    const reason = rejectReason(raw.text, text);
+    if (reason) throw new Error(reason);
+    return { ...raw, text, pages };
+  } catch (err) {
+    log(`${prefix}: dùng chữ trích cách cũ, không sắp xếp được nội dung: ${errText(err)}`);
+    return raw;
+  }
+}
+
 /**
  * Xử lý 1 job: sandbox (BR-4) -> trích text + tách chương (BR-8) -> ghi txt + `job.json` (chụp cấu hình đọc) -> TTS,
  * báo từng chương (BR-18). `job.resume` = lượt đọc tiếp từ `job.json`. PDF luôn bị xoá; txt chương giữ lâu dài
@@ -231,8 +249,9 @@ async function processJob(job, ctx) {
     }
 
     await reportStage(backend, taskId, 'PARSING');
-    const { text, title, author, pages } = await timed(log, prefix, 'trích chữ', () => extract(pdfPath),
+    const raw = await timed(log, prefix, 'trích chữ', () => extract(pdfPath),
       (r) => `${Array.isArray(r.pages) ? r.pages.length : '?'} trang, ${r.text.length} ký tự`);
+    const { text, title, author, pages } = await reflowBook(raw, pdfPath, prefix, ctx);
     base = {
       taskId, fileName, bookTitle: (title || fileName.replace(/\.pdf$/i, '') || 'Không tên').slice(0, 500),
       author: author ? author.slice(0, 300) : null, tts: ctx.tts || null,

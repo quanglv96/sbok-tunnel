@@ -4,5 +4,7 @@
 # File chưa có dòng gói nào thì app không cài VieNeu-TTS và báo đỏ.
 # vieneu: bản đã chạy được trên máy worker (PMO xác nhận #183, importlib.metadata.version).
 vieneu==3.8.4
+# pdfplumber: used by book_reflow.py; needs extract_words(x_tolerance_ratio, return_chars) (FEAT-052).
+pdfplumber==0.11.4
 # tokenizers: 1.x has no Tokenizer.encode, which vieneu 3.8.4 calls (BUG-009).
 tokenizers==0.23.3

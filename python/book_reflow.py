@@ -36,6 +36,7 @@ class Config:
     short_line: float = 0.15        # dòng hụt > x bề rộng cột -> dòng ngắn
     poem_min_lines: int = 4
     drop_hyphen: bool | None = None  # None: tự đoán (tiếng Việt giữ, tiếng khác bỏ)
+    body_only: bool = False         # bỏ chú thích, chữ nhỏ, chú thích ảnh (app đọc thành tiếng)
 
 
 # ---------------------------------------------------------------- Dữ liệu
@@ -100,6 +101,14 @@ PAGE_NUMBER = re.compile(
     r"(\s*/\s*\d+)?[-–—~\])|\s]*$", re.I)
 FOOTNOTE = re.compile(r"^(\(?\d{1,3}\)?[.)]?|\*+|\[\d+\]|[¹²³⁴⁵⁶⁷⁸⁹])\s*\S")
 TERMINAL = re.compile(r"[.!?…:;][\"'”’»)\]\d¹²³⁴⁵⁶⁷⁸⁹]*$")
+# Dòng mục lục: chấm dẫn rồi số trang ("Chương 1: Abc ..... 12")
+TOC_LINE = re.compile(r"(?:[.…·_]\s?){3,}\d{1,4}$")
+# Ba quy tắc dưới giống src/extract/pdfText.js, chỉ dùng khi body_only
+SMALL_RATIO = 0.85
+MARKER = re.compile(r"^[\d*†‡,]+$")
+CAPTION = re.compile(
+    r"^(?:(?:hình|ảnh|bảng|biểu đồ|sơ đồ|minh hoạ|minh họa|figure|fig\.?|table|chart)"
+    r"\s*\d+(?:[.\-]\d+)*\s*[:.\-–—)]|(?:ảnh|nguồn ảnh|photo|source)\s*:)", re.I)
 VIETNAMESE = re.compile(r"[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", re.I)
 
 
@@ -371,6 +380,8 @@ def mark_poems(lines: list[Line], pitch: float, cfg: Config) -> None:
 # ---------------------------------------------------------------- Quyết định nối/tách
 def breaks_before(prev: Line, cur: Line, pitch: float, cfg: Config) -> bool:
     """True nếu cur mở đầu đoạn mới, False nếu cur nối tiếp prev."""
+    if TOC_LINE.search(prev.text) or (prev.text[-1:].isdigit() and CHAPTER.match(cur.text)):
+        return True
     size = cur.size
     ended = bool(TERMINAL.search(prev.text))
     indented = cur.x0 - cur.left > cfg.indent * size
@@ -448,6 +459,36 @@ def build_blocks(lines: list[Line], body: float, pitch: float, cfg: Config,
     return blocks
 
 
+# ---------------------------------------------------------------- Chỉ thân bài (body_only)
+def drop_marker_words(pages: list[Page], small: float) -> list[Page]:
+    """Bỏ số chú thích nhỏ đứng riêng; giữ số đầu hàng vì classify cần nó để nhận ra chú thích."""
+    return [Page(p.number, p.width, p.height,
+                 [w for r in _rows(p.words) for i, w in enumerate(r)
+                  if not (i and w.size < small and MARKER.match(w.text))]) for p in pages]
+
+
+def drop_lines(lines: list[Line], removed: list[str], unwanted) -> list[Line]:
+    """Trả các dòng còn lại; dòng bị bỏ được ghi vào removed."""
+    kept = []
+    for l in lines:
+        if unwanted(l):
+            removed.append(l.text)
+        else:
+            kept.append(l)
+    return kept
+
+
+def strip_markers(w: dict) -> dict:
+    """Bỏ số chú thích nhỏ dính sau từ của pdfplumber ("câu¹²," thành "câu,")."""
+    small = SMALL_RATIO * max(c["size"] for c in w["chars"])
+    chars = [c for i, c in enumerate(w["chars"])
+             if not (i and c["size"] < small and MARKER.match(c["text"]))]
+    if len(chars) == len(w["chars"]):
+        return w
+    return {**w, "chars": chars, "text": "".join(c["text"] for c in chars),
+            "x1": max(c["x1"] for c in chars)}
+
+
 # ---------------------------------------------------------------- Hàm chính
 def reflow_pages(pages: list[Page], cfg: Config | None = None) -> dict:
     """Lõi xử lý: nhận các từ kèm tọa độ, trả về các block theo thứ tự đọc."""
@@ -461,13 +502,20 @@ def reflow_pages(pages: list[Page], cfg: Config | None = None) -> dict:
     body = sizes.most_common(1)[0][0]
 
     pages, removed = strip_margins(pages, body, cfg)
+    small = SMALL_RATIO * body if cfg.body_only else 0
+    if cfg.body_only:
+        pages = drop_marker_words(pages, small)
     gutters = document_gutters(pages)
     lines = [l for p in pages for l in page_lines(p, gutters[p.number])]
+    if cfg.body_only:
+        lines = drop_lines(lines, removed, lambda l: l.size < small or CAPTION.match(l.text))
     if not lines:
         return {"blocks": [], "removed": removed}
     assign_margins(lines, body)
     pitch = line_pitch(lines, body)
     classify(lines, {p.number: p.height for p in pages}, body, pitch, cfg)
+    if cfg.body_only:
+        lines = drop_lines(lines, removed, lambda l: l.kind == "footnote")
     drop = cfg.drop_hyphen
     if drop is None:
         text = " ".join(l.text for l in lines)
@@ -476,7 +524,7 @@ def reflow_pages(pages: list[Page], cfg: Config | None = None) -> dict:
     return {"blocks": blocks, "removed": removed}
 
 
-def read_pdf(path: str, first: int = 1, last: int | None = None):
+def read_pdf(path: str, first: int = 1, last: int | None = None, drop_markers: bool = False):
     """Đọc PDF bằng pdfplumber. Trả về (pages, trang cần OCR, font mã cũ)."""
     import pdfplumber
     pages, scans, legacy = [], [], set()
@@ -485,6 +533,8 @@ def read_pdf(path: str, first: int = 1, last: int | None = None):
             words = []
             for w in p.extract_words(x_tolerance_ratio=0.15, keep_blank_chars=False,
                                      use_text_flow=False, return_chars=True):
+                if drop_markers:
+                    w = strip_markers(w)
                 fonts = [c["fontname"].split("+")[-1] for c in w["chars"]]
                 legacy.update(f for f in fonts if re.match(r"(\.?Vn[A-Z]|VNI)", f))
                 bold = sum(bool(re.search(r"bold|black|heavy", f, re.I)) for f in fonts)
@@ -499,7 +549,7 @@ def read_pdf(path: str, first: int = 1, last: int | None = None):
 
 def reflow_pdf(path: str, cfg: Config | None = None, first: int = 1,
                last: int | None = None) -> dict:
-    pages, scans, legacy = read_pdf(path, first, last)
+    pages, scans, legacy = read_pdf(path, first, last, bool(cfg and cfg.body_only))
     book = reflow_pages(pages, cfg)
     book["pages_need_ocr"] = scans
     book["warnings"] = []
@@ -537,8 +587,10 @@ def main() -> None:
     ap.add_argument("-o", "--output", default="output.html", help=".html, .json hoặc .txt")
     ap.add_argument("--first", type=int, default=1, help="trang bắt đầu")
     ap.add_argument("--last", type=int, help="trang kết thúc")
+    ap.add_argument("--body-only", action="store_true",
+                    help="bỏ chú thích, chữ nhỏ, chú thích ảnh")
     a = ap.parse_args()
-    book = reflow_pdf(a.pdf, first=a.first, last=a.last)
+    book = reflow_pdf(a.pdf, Config(body_only=a.body_only), first=a.first, last=a.last)
     if a.output.endswith(".json"):
         data = json.dumps(book, ensure_ascii=False, indent=2)
     elif a.output.endswith(".txt"):

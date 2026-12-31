@@ -155,6 +155,12 @@ function fakeMachine(dataDir, has) {
       }
       return { ok: has.has('model'), out: 'model' };
     }
+    // FEAT-052: mặc định máy có pdfplumber; 'no-pdfplumber' = chưa có, thêm 'pip-fail' = cài lỗi
+    if (args[1] === 'import pdfplumber') return { ok: !has.has('no-pdfplumber'), out: 'No module named pdfplumber' };
+    if (args.includes('-r')) {
+      if (has.has('pip-fail')) return { ok: false, out: 'pip lỗi mạng' };
+      has.delete('no-pdfplumber');
+    }
     if (cmd === 'tar') {
       has.add(args.includes('--strip-components=1') ? `${ff} -version` : `${py} --version`);
       return { ok: true, out: '' };
@@ -268,8 +274,40 @@ test('BUG-009 TC-5: môi trường đang tốt → không gọi pip', async () =
   assert.strictEqual(r.pythonPath, r.py);
 });
 
-test('BUG-009 TC-6: ghim đúng bản vieneu và tokenizers', () => {
-  assert.deepStrictEqual(readRequirements(), ['vieneu==3.8.4', 'tokenizers==0.23.3']);
+test('BUG-009 TC-6: ghim đúng bản vieneu và tokenizers; FEAT-052 AC-8 ghim pdfplumber', () => {
+  assert.deepStrictEqual(readRequirements(), ['vieneu==3.8.4', 'pdfplumber==0.11.4', 'tokenizers==0.23.3']);
+});
+
+/** Máy cài app từ trước: đủ VieNeu-TTS, ffmpeg, model; `flags` thêm vào trạng thái máy. */
+async function oldMachine(...flags) {
+  const dataDir = tmp('sbok-rt-');
+  const has = new Set(['model', ...flags]);
+  const m = fakeMachine(dataDir, has);
+  has.add(`${m.py} -c ${TTS_IMPORT}`).add(`${m.ff} -version`);
+  const pip = [];
+  const logs = [];
+  const run = (cmd, args, opts) => {
+    if (args.includes('-r')) pip.push(opts.timeout);
+    return m.run(cmd, args, opts);
+  };
+  const r = await ensureRuntime({ dataDir, log: (l) => logs.push(l), deps: { run, download: m.dl } });
+  assert.deepStrictEqual(r, { pythonPath: m.py, ffmpegPath: m.ff, errors: [] });
+  return { pip, log: logs.join('\n') };
+}
+
+test('FEAT-052 AC-8: đã có pdfplumber → không gọi pip', async () => {
+  assert.deepStrictEqual((await oldMachine()).pip, []);
+});
+
+test('FEAT-052 AC-8: máy cũ thiếu pdfplumber → tự cài một lần, giới hạn 5 phút', async () => {
+  const r = await oldMachine('no-pdfplumber');
+  assert.deepStrictEqual(r.pip, [300_000]);
+  assert.match(r.log, /\[pdfplumber\] xong/);
+});
+
+test('FEAT-052 AC-8: cài pdfplumber lỗi → chỉ ghi log, app vẫn sẵn sàng', async () => {
+  const r = await oldMachine('no-pdfplumber', 'pip-fail');
+  assert.match(r.log, /\[pdfplumber\] lỗi .*pip lỗi mạng/);
 });
 
 test('chỉ thiếu ffmpeg trong runtime → chỉ cài ffmpeg vào {dataDir}/runtime', async () => {
