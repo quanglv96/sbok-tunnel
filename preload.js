@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('sbok', {
   books: {
     list: () => ipcRenderer.invoke('books:list'),
     resume: (taskId) => ipcRenderer.invoke('books:resume', taskId),
+    pause: (taskId) => ipcRenderer.invoke('books:pause', taskId),
   },
   env: {
     get: () => ipcRenderer.invoke('env:get'),

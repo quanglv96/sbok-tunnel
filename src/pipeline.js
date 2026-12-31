@@ -16,6 +16,9 @@ const { MAX_RETRIES, TtsError, closeJob, nextRetry, readJob, removeJob, saveJob 
 /** BR-22: backendClient ném lỗi có cờ `rejected` khi callback nhận 404/401/409. */
 const isRejected = (err) => Boolean(err && err.rejected);
 
+/** FEAT-050: người dùng đã bấm "Tạm dừng" sách này. */
+const isAborted = (ctx) => Boolean(ctx.signal?.aborted);
+
 /**
  * BR-22: dừng job khi backend từ chối task: không gọi callback nào nữa, huỷ hẹn đọc tiếp, xoá `job.json`,
  * giữ MP3 + txt, log một dòng lý do.
@@ -45,19 +48,20 @@ async function alertBook({ taskId, bookTitle }, title, err, { config, log = cons
 
 /**
  * FEAT-048: giữ job ở trạng thái tạm dừng, chờ bấm "Chạy tiếp". Lưu trước, báo web sau: web mất mạng thì job vẫn
- * tạm dừng; web từ chối thì ném tiếp cho nơi gọi.
+ * tạm dừng; web từ chối thì ném tiếp cho nơi gọi. FEAT-050: `err` null = người dùng tự bấm "Tạm dừng".
  */
 async function pauseJob(state, err, { config, backend, log = console.log }) {
-  Object.assign(state, { paused: true, nextRetryAt: null, lastError: errText(err) });
+  Object.assign(state, { paused: true, nextRetryAt: null, lastError: err ? errText(err) : null });
   saveJob(config.jobsDir, state);
-  log(`Task ${state.taskId}: tạm dừng do lỗi (${state.lastError}); sửa xong bấm "Chạy tiếp" ở tab Sách & job`);
-  await backend.progress(state.taskId, 'RETRYING', 'Tạm dừng do lỗi, chờ chạy tiếp')
+  log(`Task ${state.taskId}: ${err ? `tạm dừng do lỗi (${state.lastError}); sửa xong` : 'tạm dừng theo yêu cầu; muốn đọc tiếp thì'} `
+    + 'bấm "Chạy tiếp" ở tab Sách & job');
+  await backend.progress(state.taskId, 'RETRYING', err ? 'Tạm dừng do lỗi, chờ chạy tiếp' : 'Đã tạm dừng, chờ chạy tiếp')
     .catch((e) => { if (isRejected(e)) throw e; });
 }
 
 /**
  * FEAT-048: web từ chối → dừng hẳn (false); lỗi khác → tạm dừng, không lưu được thì vẫn giữ `job.json` (true).
- * Báo admin đúng một tin.
+ * Báo admin đúng một tin; người dùng tự tạm dừng (`err` null) thì không báo.
  */
 async function pauseOrStop(state, err, ctx) {
   try {
@@ -71,7 +75,7 @@ async function pauseOrStop(state, err, ctx) {
     }
     (ctx.log || console.log)(`Task ${state.taskId}: không lưu được trạng thái tạm dừng (${errText(e)}), giữ job.json`);
   }
-  await alertBook(state, 'Sách tạm dừng do lỗi', err, ctx);
+  if (err) await alertBook(state, 'Sách tạm dừng do lỗi', err, ctx);
   return true;
 }
 
@@ -197,7 +201,8 @@ function chapterMp3(dir, index) {
  * báo từng chương (BR-18). `job.resume` = lượt đọc tiếp từ `job.json`. PDF luôn bị xoá; txt chương giữ lâu dài
  * (BR-16 v13); MP3 giữ lâu dài ở `{cacheDir}/{taskId}` (BR-19, chỉ đẩy R2 khi có người nghe – `uploadChapter`).
  * Callback bị từ chối (404/401/409) → `stopJob` (BR-22).
- * `ctx`: { config, backend, log, deps, tts (cấu hình đọc đã resolve), scheduleRetry(state), cancelRetry(taskId) }.
+ * `ctx`: { config, backend, log, deps, tts (cấu hình đọc đã resolve), scheduleRetry(state), cancelRetry(taskId),
+ * signal (FEAT-050: người dùng bấm "Tạm dừng") }.
  */
 async function processJob(job, ctx) {
   const { config, backend, log = console.log, deps = {} } = ctx;
@@ -332,6 +337,10 @@ async function runLlmSplit(s, ctx) {
   const { taskId } = s;
   let state;
   try {
+    if (isAborted(ctx)) {
+      await pauseJob(s, null, ctx);
+      return;
+    }
     const pages = readPages(config.jobsDir, taskId);
     if (!pages) {
       log(`Task ${taskId}: không đọc được pages.json, không tách chương được`);
@@ -375,6 +384,7 @@ async function runLlmSplit(s, ctx) {
 async function llmFailed(s, err, ctx) {
   const { config, backend, log = console.log, deps = {} } = ctx;
   const { taskId } = s;
+  if (isAborted(ctx)) return pauseJob(s, null, ctx);
   const next = nextRetry(s.splitAttempt);
   if (next) {
     s.splitAttempt = next.attempt;
@@ -384,6 +394,7 @@ async function llmFailed(s, err, ctx) {
     const msg = `Tách chương thử lại lần ${next.attempt}/${MAX_RETRIES} sau ${next.minutes} phút`;
     log(`Task ${taskId}: tách chương LLM lỗi (${errText(err)}); ${msg.toLowerCase()}`);
     await backend.progress(taskId, 'RETRYING', msg).catch((e) => { if (isRejected(e)) throw e; });
+    if (isAborted(ctx)) return pauseJob(s, null, ctx); // bấm "Tạm dừng" trong lúc báo web
     ctx.scheduleRetry(s);
     return;
   }
@@ -451,6 +462,10 @@ async function runTts(state, ctx) {
   };
   try {
     const pending = chapters.filter((c) => !state.done[c.index]);
+    if (pending.length && isAborted(ctx)) {
+      await pauseOrStop(state, null, ctx);
+      return;
+    }
     const totalChars = chapters.reduce((s, c) => s + c.chars, 0);
     let doneChars = totalChars - pending.reduce((s, c) => s + c.chars, 0);
     await report(state.attempt ? `Đọc tiếp từ chương ${chapters.indexOf(pending[0]) + 1}/${chapters.length}`
@@ -490,10 +505,11 @@ async function runTts(state, ctx) {
         void send(ch);
       };
       try {
-        await tts(state.tts ? { ...config, tts: state.tts } : config, items, ttsLog, onChapterDone);
+        await tts({ ...config, ...(state.tts && { tts: state.tts }), signal: ctx.signal }, items, ttsLog, onChapterDone);
       } catch (err) {
         checkStopped();
-        throw new TtsError(err.message);
+        // FEAT-050: tạm dừng khi chương cuối vừa xong → vẫn chốt hoàn tất
+        if (!isAborted(ctx) || pending.some((c) => !state.done[c.index])) throw new TtsError(err.message);
       }
     }
     const left = chapters.filter((c) => !state.done[c.index]).length;
@@ -512,23 +528,35 @@ async function runTts(state, ctx) {
       await pauseOrStop(state, stopped || err, ctx);
       return;
     }
-    const next = err instanceof TtsError ? nextRetry(state.attempt) : null;
-    try {
-      if (next) {
-        state.attempt = next.attempt;
-        state.nextRetryAt = next.nextRetryAt;
-        state.lastError = errText(err);
-        save();
-        const msg = `Đọc tiếp lần ${next.attempt}/${MAX_RETRIES} sau ${next.minutes} phút`;
-        log(`Task ${taskId}: lỗi TTS (${err.message}); ${msg.toLowerCase()}`);
-        await backend.progress(taskId, 'RETRYING', msg).catch((e) => { if (isRejected(e)) throw e; });
-        ctx.scheduleRetry(state);
-        return;
-      }
-      await pauseOrStop(state, err, ctx);
-    } catch (e) {
-      await pauseOrStop(state, e, ctx);
+    await ttsFailed(state, err, ctx);
+  }
+}
+
+/** Lỗi TTS → hẹn đọc tiếp (BR-18); hết lượt hoặc lỗi khác → tạm dừng. FEAT-050: đã bấm "Tạm dừng" thì không hẹn. */
+async function ttsFailed(state, err, ctx) {
+  const { config, backend, log = console.log } = ctx;
+  const { taskId } = state;
+  if (err instanceof TtsError && isAborted(ctx)) {
+    await pauseOrStop(state, null, ctx);
+    return;
+  }
+  const next = err instanceof TtsError ? nextRetry(state.attempt) : null;
+  try {
+    if (next) {
+      state.attempt = next.attempt;
+      state.nextRetryAt = next.nextRetryAt;
+      state.lastError = errText(err);
+      saveJob(config.jobsDir, state);
+      const msg = `Đọc tiếp lần ${next.attempt}/${MAX_RETRIES} sau ${next.minutes} phút`;
+      log(`Task ${taskId}: lỗi TTS (${err.message}); ${msg.toLowerCase()}`);
+      await backend.progress(taskId, 'RETRYING', msg).catch((e) => { if (isRejected(e)) throw e; });
+      if (isAborted(ctx)) await pauseOrStop(state, null, ctx); // bấm "Tạm dừng" trong lúc báo web
+      else ctx.scheduleRetry(state);
+      return;
     }
+    await pauseOrStop(state, err, ctx);
+  } catch (e) {
+    await pauseOrStop(state, e, ctx);
   }
 }
 
@@ -569,4 +597,4 @@ async function doUpload(taskId, index, { config, backend, uploader, log = consol
   log(`Đẩy chương ${taskId}/${index} lên R2 xong (${Date.now() - t0} ms)`);
 }
 
-module.exports = { chapterFileName, errText, processJob, progressText, spokenText, uploadChapter };
+module.exports = { chapterFileName, errText, pauseOrStop, processJob, progressText, spokenText, uploadChapter };

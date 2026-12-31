@@ -76,10 +76,15 @@ function createRetryQueue({ jobsDir, enqueue, isActive, log = console.log, now =
     return jobs.length;
   }
 
-  /** BR-22: huỷ hẹn đọc tiếp và xoá `job.json` (giữ MP3 + txt). */
-  function cancel(taskId) {
+  /** Bỏ hẹn giờ, giữ `job.json`. */
+  function unschedule(taskId) {
     clearTimeout(timers.get(taskId));
     timers.delete(taskId);
+  }
+
+  /** BR-22: huỷ hẹn đọc tiếp và xoá `job.json` (giữ MP3 + txt). */
+  function cancel(taskId) {
+    unschedule(taskId);
     removeJob(jobsDir, taskId);
   }
 
@@ -91,14 +96,13 @@ function createRetryQueue({ jobsDir, enqueue, isActive, log = console.log, now =
     Object.assign(state, { paused: false, attempt: 0, nextRetryAt: null });
     if (state.splitAttempt) state.splitAttempt = 0;
     saveJob(jobsDir, state);
-    clearTimeout(timers.get(taskId));
-    timers.delete(taskId);
+    unschedule(taskId);
     log(`Task ${taskId}: bấm "Chạy tiếp"`);
     enqueue({ taskId, resume: true });
     return { ok: true };
   }
 
-  return { schedule, load, cancel, resumeNow };
+  return { schedule, unschedule, load, cancel, resumeNow };
 }
 
 /** FEAT-048: job kết thúc (`status` DONE | STOPPED): lưu tên và số chương vào `book.json` rồi xoá `job.json`. */

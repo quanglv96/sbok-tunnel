@@ -15,6 +15,7 @@ const { createTitleCache, listBooks } = require('./src/library');
 const { createReviver } = require('./src/revive');
 const { createBackendClient, backendBootLines } = require('./src/backendClient');
 const { createR2Uploader } = require('./src/r2Uploader');
+const { createPauser } = require('./src/pause');
 const { processJob, uploadChapter } = require('./src/pipeline');
 const { createRetryQueue } = require('./src/retryQueue');
 const { createTtsController, resolveTts } = require('./src/ttsSettings');
@@ -41,6 +42,7 @@ let preparing = null;
 let jobServer = null;
 let retry = null;
 let resumeBook = null;
+let pauser = null;
 let withTitles = null;
 let tunnel = null;
 let win = null;
@@ -187,12 +189,16 @@ function isActive(taskId) {
   return [running, ...waiting].some((job) => job && job.taskId === taskId);
 }
 
-/** Hẹn giờ đọc tiếp và phần sau tab "Sách & job" (FEAT-048): nút "Chạy tiếp", tên sách lấy từ web. */
+/** Hẹn giờ đọc tiếp và phần sau tab "Sách & job" (FEAT-048): nút "Chạy tiếp", "Tạm dừng", tên sách lấy từ web. */
 function setupBooks(backend) {
   retry = createRetryQueue({ jobsDir: config.jobsDir, enqueue: (job) => jobServer.enqueue(job), isActive, log });
   resumeBook = createReviver({
     jobsDir: config.jobsDir, runtimeDir: path.join(state.dataDir, 'runtime'), backend, resumeNow: retry.resumeNow, isActive,
     currentTts: () => resolveTts(readSettings(settingsFile()), process.env), log,
+  });
+  pauser = createPauser({
+    config, backend, retry, log,
+    jobs: { snapshot: () => jobServer.snapshot(), remove: (taskId) => jobServer.remove(taskId) },
   });
   withTitles = createTitleCache(backend);
 }
@@ -220,14 +226,14 @@ async function boot() {
       pushState();
       try {
         await processJob(job, {
-          config, backend, uploader, log,
+          config, backend, uploader, log, signal: pauser.signalFor(job.taskId),
           tts: job.resume ? null : resolveTts(readSettings(settingsFile()), process.env),
           // FEAT-007: chế độ tách chương; lượt thử lại dùng model đã chụp trong job.json
           split: job.resume ? null : resolveSplit(readSettings(settingsFile()), process.env),
-          scheduleRetry: (s) => retry.schedule(s),
-          cancelRetry: (id) => retry.cancel(id),
+          scheduleRetry: retry.schedule, cancelRetry: retry.cancel,
         });
       } finally {
+        pauser.release(job.taskId);
         setImmediate(() => {
           state.busy = jobServer.isBusy();
           pushState();
@@ -235,8 +241,7 @@ async function boot() {
       }
     },
     onQueued: (job, position) => backend.progress(job.taskId, 'QUEUED', `Máy xử lý đã nhận PDF, vị trí hàng đợi ${position}`),
-    onUpload: (taskId, index) => uploadChapter(taskId, index, { config, backend, uploader, log,
-      cancelRetry: (id) => retry.cancel(id) }),
+    onUpload: (taskId, index) => uploadChapter(taskId, index, { config, backend, uploader, log, cancelRetry: retry.cancel }),
     log,
   });
   await jobServer.listen();
@@ -306,10 +311,16 @@ if (!app.requestSingleInstanceLock()) {
     });
     // FEAT-048: tab "Sách & job"
     ipcMain.handle('books:list', () => (jobServer
-      ? withTitles(listBooks({ jobsDir: config.jobsDir, cacheDir: config.cacheDir, snapshot: jobServer.snapshot() })) : []));
+      ? withTitles(listBooks({ jobsDir: config.jobsDir, cacheDir: config.cacheDir, snapshot: jobServer.snapshot(),
+        isPausing: pauser.isPausing })) : []));
     ipcMain.handle('books:resume', (_e, taskId) => {
       if (!jobServer) return { ok: false, error: 'App chưa khởi động xong' };
-      return TASK_ID.test(taskId) ? resumeBook(taskId) : { ok: false, error: 'Mã sách không hợp lệ' };
+      if (!TASK_ID.test(taskId)) return { ok: false, error: 'Mã sách không hợp lệ' };
+      return pauser.undo(taskId) ? { ok: true } : resumeBook(taskId);
+    });
+    ipcMain.handle('books:pause', (_e, taskId) => {
+      if (!jobServer) return { ok: false, error: 'App chưa khởi động xong' };
+      return TASK_ID.test(taskId) ? pauser.pause(taskId) : { ok: false, error: 'Mã sách không hợp lệ' };
     });
     // FEAT-041: cấu hình kết nối, khởi động lại, tự mở cùng Windows
     ipcMain.handle('env:get', () => envController.get());

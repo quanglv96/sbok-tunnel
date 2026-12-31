@@ -235,6 +235,7 @@
     // ---- Sách & job (FEAT-048) ----
     const BOOK_STATUS = {
       RUNNING: ['Đang chạy', 'warn'], WAITING: ['Đang chờ', 'warn'], RETRY: ['Chờ thử lại lúc ', 'warn'],
+      PAUSING: ['Đang tạm dừng…', 'warn'], PAUSE_QUEUED: ['Sẽ tạm dừng khi tới lượt', 'warn'],
       PAUSED: ['Tạm dừng do lỗi', 'bad'], STOPPED: ['Đã dừng', ''], DONE: ['Xong', 'ok'],
     };
     function renderBooks(books) {
@@ -242,7 +243,7 @@
       el('booksTable').hidden = books.length === 0;
       el('books').replaceChildren(...books.map((b) => {
         const tr = document.createElement('tr');
-        const [label, cls] = BOOK_STATUS[b.status];
+        const [label, cls] = b.status === 'PAUSED' && !b.lastError ? ['Đã tạm dừng', ''] : BOOK_STATUS[b.status];
         const time = b.nextRetryAt
           ? new Date(b.nextRetryAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : '';
         for (const [text, className] of [[b.title || b.taskId, ''], [label + time, cls],
@@ -250,9 +251,10 @@
           tr.appendChild(Object.assign(document.createElement('td'), { textContent: text, className }));
         }
         const action = document.createElement('td');
-        if (b.canResume) {
-          const button = Object.assign(document.createElement('button'), { textContent: 'Chạy tiếp' });
-          button.onclick = () => resumeBook(b.taskId, button);
+        for (const [show, textContent, run] of [[b.canResume, 'Chạy tiếp', resumeBook], [b.canPause, 'Tạm dừng', pauseBook]]) {
+          if (!show) continue;
+          const button = Object.assign(document.createElement('button'), { textContent });
+          button.onclick = () => run(b.taskId, button);
           action.appendChild(button);
         }
         tr.appendChild(action);
@@ -262,13 +264,15 @@
     async function loadBooks() {
       if (!el('tab-books').hidden) renderBooks(await window.sbok.books.list());
     }
-    async function resumeBook(taskId, button) {
+    async function sendBook(action, taskId, button, okText) {
       button.disabled = true;
-      const r = await window.sbok.books.resume(taskId).catch((err) => ({ ok: false, error: err.message }));
-      el('booksMsg').textContent = r.ok ? 'Đã đưa vào hàng đợi' : r.error;
+      const r = await window.sbok.books[action](taskId).catch((err) => ({ ok: false, error: err.message }));
+      el('booksMsg').textContent = r.ok ? okText : r.error;
       el('booksMsg').className = r.ok ? 'ok' : 'bad';
       await loadBooks();
     }
+    const resumeBook = (taskId, button) => sendBook('resume', taskId, button, 'Đã đưa vào hàng đợi');
+    const pauseBook = (taskId, button) => sendBook('pause', taskId, button, 'Đã nhận lệnh tạm dừng');
     setInterval(loadBooks, 5000);
 
     // ---- Cấu hình đọc (#208) ----

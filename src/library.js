@@ -11,7 +11,7 @@ const TITLES_MAX = 200;
 const TITLES_RETRY_MS = 60_000;
 
 /** Thứ tự hiện trên bảng: sách chưa xong lên trước. */
-const STATUS_ORDER = ['RUNNING', 'WAITING', 'RETRY', 'PAUSED', 'STOPPED', 'DONE'];
+const STATUS_ORDER = ['RUNNING', 'PAUSING', 'WAITING', 'PAUSE_QUEUED', 'RETRY', 'PAUSED', 'STOPPED', 'DONE'];
 
 /** [] nếu không có thư mục. */
 function listDir(dir) {
@@ -52,12 +52,13 @@ function readStored(taskId, jobsDir, cacheDir) {
 
 /**
  * FEAT-048: mọi sách trên máy và job trong hàng đợi, mỗi sách một dòng
- * { taskId, title (null = không còn tên), status, nextRetryAt, done, total, lastError, canResume }.
- * `snapshot`: { running, waiting } của jobServer.
+ * { taskId, title (null = không còn tên), status, nextRetryAt, done, total, lastError, canResume, canPause }.
+ * `snapshot`: { running, waiting } của jobServer. `isPausing(taskId)`: đã bấm "Tạm dừng" mà job chưa dừng (FEAT-050).
  */
-function listBooks({ jobsDir, cacheDir, snapshot: { running, waiting } }) {
-  const queued = new Map(waiting.map((job) => [job.taskId, { status: 'WAITING', title: job.fileName }]));
-  if (running) queued.set(running.taskId, { status: 'RUNNING', title: running.fileName });
+function listBooks({ jobsDir, cacheDir, snapshot: { running, waiting }, isPausing = () => false }) {
+  const queued = new Map(waiting.map((job) => [job.taskId,
+    { status: isPausing(job.taskId) ? 'PAUSE_QUEUED' : 'WAITING', title: job.fileName }]));
+  if (running) queued.set(running.taskId, { status: isPausing(running.taskId) ? 'PAUSING' : 'RUNNING', title: running.fileName });
   const ids = new Set([...queued.keys(), ...listDir(jobsDir).filter((name) => TASK_ID.test(name))]);
 
   return [...ids].map((taskId) => {
@@ -71,7 +72,8 @@ function listBooks({ jobsDir, cacheDir, snapshot: { running, waiting } }) {
       done: stored.done,
       total: stored.total,
       lastError: stored.lastError || null,
-      canResume: status === 'RETRY' || status === 'PAUSED' || (status === 'STOPPED' && stored.hasText),
+      canResume: ['RETRY', 'PAUSED', 'PAUSE_QUEUED'].includes(status) || (status === 'STOPPED' && stored.hasText),
+      canPause: ['RUNNING', 'WAITING', 'RETRY'].includes(status),
     };
   }).sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status));
 }

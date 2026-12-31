@@ -39,9 +39,16 @@ function createJobQueue({ isReady, runJob, log }) {
     busy = false;
   }
 
+  /** FEAT-050: bỏ một job đang chờ; không đụng job đang chạy. */
+  function remove(taskId) {
+    const i = queue.findIndex((job) => job.taskId === taskId);
+    if (i >= 0) queue.splice(i, 1);
+  }
+
   return {
     enqueue,
     drain,
+    remove,
     nextPosition: () => queue.length + 1,
     /**
      * #208: có job đang chạy hoặc đang chờ (chặn "Nghe thử", khởi động lại, cài bản mới). Không tính lượt đọc tiếp
@@ -60,7 +67,7 @@ function createJobQueue({ isReady, runJob, log }) {
  * `onQueued(job, position)`: sau 202 báo backend QUEUED (916-dev); lỗi bỏ qua, job vẫn vào hàng đợi.
  */
 function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUpload = () => {}, log = console.log }) {
-  const { enqueue, drain, isBusy, nextPosition, snapshot } = createJobQueue({ isReady, runJob, log });
+  const { enqueue, drain, remove, isBusy, nextPosition, snapshot } = createJobQueue({ isReady, runJob, log });
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -136,7 +143,7 @@ function createJobServer(config, { isReady, runJob, onQueued = () => {}, onUploa
       server.closeAllConnections();
     },
     enqueue,
-    drain,
+    drain, remove,
     isBusy, snapshot,
   };
 }

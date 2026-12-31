@@ -56,16 +56,17 @@ async function preview(config, tts, text, dir, log = console.log, spawnFn = spaw
 
 /**
  * P1 (AC-23): một tiến trình Python, nạp model 1 lần cho cả job. `items` = [{ in, out }]; mỗi chương xong gọi
- * `onChapterDone(i, { durationSec })` (i từ 0). Thoát mã ≠ 0 → reject; `onChapterDone` ném lỗi → kill tiến trình, reject.
+ * `onChapterDone(i, { durationSec })` (i từ 0). Thoát mã ≠ 0 → reject; `onChapterDone` ném lỗi hoặc `signal` bị huỷ →
+ * kill tiến trình, reject.
  */
-function synthesizeBatch({ pythonPath, ffmpegPath, mp3Bitrate, tts }, items, log = console.log, onChapterDone = () => {},
+function synthesizeBatch({ pythonPath, ffmpegPath, mp3Bitrate, tts, signal }, items, log = console.log, onChapterDone = () => {},
   spawnFn = spawn) {
   return new Promise((resolve, reject) => {
     const batchFile = path.join(path.dirname(items[0].in), 'tts-batch.json');
     fs.writeFileSync(batchFile, JSON.stringify(items), 'utf8');
     const { bitrate, env } = childArgs({ mp3Bitrate, tts });
     const child = spawnFn(pythonPath, [SCRIPT, '--batch', batchFile, '--bitrate', bitrate, '--ffmpeg', ffmpegPath],
-      { windowsHide: true, env });
+      { windowsHide: true, env, signal });
     let buf = '';
     let failure = null;
     child.stdout.on('data', (d) => {

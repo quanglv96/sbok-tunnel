@@ -235,6 +235,39 @@ test('AC-6, AC-7: bấm Chạy tiếp khoá nút khi đang gửi, hiện kết q
   assert.deepStrictEqual([sent, loads], [[id(1), id(1)], 3]);
 });
 
+test('FEAT-050 AC-11: nút và nhãn theo trạng thái; tự dừng ghi "Đã tạm dừng", lỗi vẫn ghi "Tạm dừng do lỗi"', async () => {
+  const books = [
+    row({ status: 'RUNNING', canResume: false, canPause: true }), row({ status: 'PAUSING', canResume: false }),
+    row({ status: 'WAITING', canResume: false, canPause: true }), row({ status: 'PAUSE_QUEUED' }),
+    row({ status: 'RETRY', canPause: true }), row({ lastError: null }), row(),
+  ];
+  const p = page({ list: async () => books });
+  await p.intervals[0][0]();
+  const shown = p.el('books').children.map((tr) => [tr.children[1].textContent, tr.children[4].children.map((b) => b.textContent)]);
+  assert.deepStrictEqual(shown, [
+    ['Đang chạy', ['Tạm dừng']], ['Đang tạm dừng…', []], ['Đang chờ', ['Tạm dừng']],
+    ['Sẽ tạm dừng khi tới lượt', ['Chạy tiếp']], ['Chờ thử lại lúc ', ['Chạy tiếp', 'Tạm dừng']],
+    ['Đã tạm dừng', ['Chạy tiếp']], ['Tạm dừng do lỗi', ['Chạy tiếp']],
+  ]);
+});
+
+test('FEAT-050 AC-1, AC-10: bấm Tạm dừng khoá nút khi gửi, hiện kết quả hoặc câu lỗi rồi tải lại bảng', async () => {
+  const replies = [{ ok: true }, { ok: false, error: 'Sách này không còn chạy' }];
+  const sent = [];
+  let loads = 0;
+  const p = page({ list: async () => { loads += 1; return [row({ status: 'RUNNING', canResume: false, canPause: true })]; },
+    pause: async (taskId) => { sent.push(taskId); return replies.shift(); } });
+  await p.intervals[0][0]();
+  for (const text of ['Đã nhận lệnh tạm dừng', 'Sách này không còn chạy']) {
+    const button = p.button(0);
+    const click = button.onclick();
+    assert.strictEqual(button.disabled, true);
+    await click;
+    assert.strictEqual(p.el('booksMsg').textContent, text);
+  }
+  assert.deepStrictEqual([sent, loads], [[id(1), id(1)], 3]);
+});
+
 test('AC-10: tab "Sách & job" đứng sau "Hoạt động"; bảng nằm trong tab; kênh IPC có ở main.js và preload.js', () => {
   assert.deepStrictEqual([...html.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]),
     ['tab-activity', 'tab-books', 'tab-config', 'tab-connect']);
@@ -242,6 +275,6 @@ test('AC-10: tab "Sách & job" đứng sau "Hoạt động"; bảng nằm trong 
   assert.ok(section.includes('id="books"') && section.includes('Chưa có sách nào'));
   for (const file of ['main.js', 'preload.js']) {
     const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
-    for (const channel of ['books:list', 'books:resume']) assert.ok(source.includes(`'${channel}'`), `${file} ${channel}`);
+    for (const channel of ['books:list', 'books:resume', 'books:pause']) assert.ok(source.includes(`'${channel}'`), `${file} ${channel}`);
   }
 });

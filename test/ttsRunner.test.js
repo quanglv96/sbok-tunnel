@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const { synthesizeBatch } = require('../src/tts/ttsRunner');
 
@@ -50,6 +51,19 @@ test('TC-65: synthesizeBatch ghi file batch, 1 tiến trình, đọc JSON từng
 test('TC-65: synthesizeBatch thoát mã ≠ 0 → reject', async () => {
   await assert.rejects(synthesizeBatch(config, items(), () => {}, () => {}, fakeSpawn((c) => c.emit('close', 1), {})),
     /TTS thoát mã 1/);
+});
+
+test('FEAT-050 AC-1: signal bị huỷ → tiến trình thật đang chạy lâu bị tắt, reject', async () => {
+  const ctrl = new AbortController();
+  let closed;
+  const p = synthesizeBatch({ ...config, signal: ctrl.signal }, items(), () => {}, () => {}, (_cmd, _args, opts) => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], opts);
+    closed = new Promise((resolve) => { child.on('close', resolve); });
+    child.on('spawn', () => ctrl.abort());
+    return child;
+  });
+  await assert.rejects(p, { name: 'AbortError' });
+  assert.notStrictEqual(await closed, 0);
 });
 
 test('TC-65: onChapterDone ném lỗi → kill tiến trình, reject đúng lỗi đó', async () => {
